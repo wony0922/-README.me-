@@ -869,6 +869,10 @@ void AOreDealAuctionBroker::AddCardsToDiscardPile(const TArray<int32>& Cards)
 
 bool AOreDealAuctionBroker::ShuffleAllCardsAcrossPlayers()
 {
+	// Chaos card: every hand, the centre cards, the draw deck and the discard pile go into one
+	// shuffled pool. Each player gets back as many cards as they held and the centre keeps its
+	// count; everything else becomes the new draw deck. (Dealing the whole pool out used to put
+	// ~50 cards in every hand, emptied the centre mid-trade and dealt empty -1 slots as cards.)
 	if (!HasAuthority() || !GetWorld() || !GetWorld()->GetGameState()) return false;
 	AActor* DeckActor = FindDeck(GetWorld());
 	if (!DeckActor) return false;
@@ -876,36 +880,63 @@ bool AOreDealAuctionBroker::ShuffleAllCardsAcrossPlayers()
 	Players.RemoveAll([](APlayerState* P) { return !P || !P->GetPawn(); });
 	if (Players.IsEmpty()) return false;
 
-	TArray<TArray<int32>> Hands;
-	Hands.SetNum(Players.Num());
+	TArray<int32> HandSizes;
 	TArray<int32> Pool;
-	for (int32 I = 0; I < Players.Num(); ++I)
+	for (APlayerState* Player : Players)
 	{
-		if (!ReadHand(Players[I], Hands[I])) return false;
-		Pool.Append(Hands[I]);
+		TArray<int32> Hand;
+		if (!ReadHand(Player, Hand)) return false;
+		HandSizes.Add(Hand.Num());
+		Pool.Append(Hand);
 	}
-	TArray<int32> Revealed;
-	ReadIntArray(DeckActor, TEXT("RevealedCards"), Revealed);
-	Pool.Append(Revealed);
+	TArray<int32> Central;
+	GetDeckCards(GetWorld(), Central); // skips empty (-1) slots
+	Pool.Append(Central);
 	Pool.Append(DrawDeck);
 	Pool.Append(DiscardPile);
+	Pool.RemoveAll([](int32 Card) { return Card < 0; });
 	if (Pool.IsEmpty()) return false;
 	for (int32 I = Pool.Num() - 1; I > 0; --I) Pool.Swap(I, FMath::RandRange(0, I));
 
-	for (TArray<int32>& Hand : Hands) Hand.Reset();
-	for (int32 I = 0; I < Pool.Num(); ++I) Hands[I % Hands.Num()].Add(Pool[I]);
+	int32 Next = 0;
+	auto Take = [&Pool, &Next](int32 Count, TArray<int32>& Out)
+	{
+		for (int32 I = 0; I < Count && Next < Pool.Num(); ++I) Out.Add(Pool[Next++]);
+	};
 	for (int32 I = 0; I < Players.Num(); ++I)
 	{
-		if (!WriteIntArray(Players[I]->GetPawn(), TEXT("HandCards"), Hands[I])) return false;
-		CallIfExists(Players[I]->GetPawn(), TEXT("OnRep_HandCards"));
-		Players[I]->GetPawn()->ForceNetUpdate();
+		TArray<int32> Hand;
+		Take(HandSizes[I], Hand);
+		APawn* Pawn = Players[I]->GetPawn();
+		if (!WriteIntArray(Pawn, TEXT("HandCards"), Hand)) return false;
+		if (FIntProperty* HandCount = FindFProperty<FIntProperty>(Pawn->GetClass(), TEXT("HandCount")))
+			HandCount->SetPropertyValue_InContainer(Pawn, Hand.Num());
+		CallIfExists(Pawn, TEXT("OnRep_HandCards"));
+		CallIfExists(Pawn, TEXT("OnRep_HandCount"));
+		Pawn->ForceNetUpdate();
 	}
-	WriteIntArray(DeckActor, TEXT("RevealedCards"), {});
-	CallIfExists(DeckActor, TEXT("OnRep_RevealedCards"));
-	CallIfExists(DeckActor, TEXT("UpdateVisual"));
+	TArray<int32> NewCentral;
+	Take(Central.Num(), NewCentral);
+	if (!Central.IsEmpty()) WriteDeckCards(NewCentral);
+
 	DrawDeck.Reset();
+	for (int32 I = Next; I < Pool.Num(); ++I) DrawDeck.Add(Pool[I]);
 	DiscardPile.Reset();
-	RemainingDeckCount = 0;
+	RemainingDeckCount = DrawDeck.Num();
+	// Requests point at centre cards by index and offers at hand indices; both changed.
+	for (FOreDealAuctionSeat& Seat : Seats)
+	{
+		Seat.OfferHandIndices.Reset();
+		Seat.OfferCards.Reset();
+		Seat.RequestedRevealIndices.Reset();
+		Seat.bConfirmed = false;
+	}
+	if (Stage == EOreDealAuctionStage::RequestReview || Stage == EOreDealAuctionStage::ConfirmTrade)
+	{
+		FocusedPartner = nullptr;
+		Stage = EOreDealAuctionStage::PickReveal;
+	}
+	UpdatePublicCardCounts();
 	Touch();
 	return true;
 }

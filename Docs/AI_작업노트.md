@@ -280,3 +280,19 @@
 
 ### 15-2. 주의
 - Python에서 상점 구매 등 서버 함수를 직접 부르면 클라 RPC(채팅 등)가 전송되지 않는다(14-0 참고). 채팅 확인은 실제 입력 경로(`OreDeal.TestInput`)로.
+
+## 16. 2026-11-29 final_Merge 전체 점검 (2인 PIE, 빌드본)
+
+- 확인: 상점 3탭, 아이템 8종 실제 상점 입력 구매(AI 안경 Tab·나무·마차 슬롯·도끼·술병·혼돈·은근슬쩍·수리하기), 거래단계(요청→느낌표→캐릭터 클릭→양쪽 거래한다→교환→심기→종료), 보급 드로우·턴 넘기기, 엔딩→결과창→한 판 더(servertravel).
+- **혼돈 카드 수정**: 모든 패·중앙·덱·버린 카드를 덱까지 전부 손패로 나눠 1인 50장 이상 + 빈 칸(-1) 카드가 생기고 중앙 카드가 사라지던 문제. 이제 섞은 뒤 각자 원래 손패 장수, 중앙도 원래 장수만큼 다시 나누고 나머지는 덱으로. 진행 중이던 거래 요청은 초기화.
+- **은근슬쩍 고장 표시**: 고장난 슬롯 위에 빨간 "X / BROKEN" (판매 불가 상태가 판에 안 보였음). 보드 TextRender를 매 틱 지우는 `CleanUpBoardWagonTexts`에서 이 표시만 제외.
+- **상점 글자**: 대상 선택 문구를 3줄로(상자 넘침), 알림을 골드 상자 위 가운데로(겹침), 긴 이름 12자 축약(가방 탭·대상 선택).
+- 테스트 주의: PIE 창이 에디터 메인 창에 가려지면 `OreDeal.TestClickButton` 클릭이 에디터 뷰포트로 간다(진단 로그 "under cursor"). SlateInspector `Windows select`로 해당 PIE 창을 앞으로 가져온 뒤 클릭. 14-2의 "원인 미확인 메인메뉴 이동"도 이런 창 겹침으로 클릭이 다른 창 버튼에 들어갔을 가능성이 높음.
+
+## 17. 2026-11-30 테이블 위치 이동 · 방 만들기 시네마틱
+
+- **Lvl_Table 테이블을 샹들리에 아래로**: 살롱·샹들리에는 (40,-60)인데 테이블 세트가 (0,0)이라 어긋나 있었음. RoundTable·CardDeck·Table_Bell(2)·Light_TableFill·SM_Shop_Building·BP_TradeManager와 Table/ 폴더(의자·Seat·마차판) 전부 (+40,-60) 이동·저장. 바·Winner_Camera·엔딩 카메라는 그대로.
+- **방 만들기 시네마틱(Lvl_MainMenu)**: `LS_HostEnter`(30fps, 2초) — 메뉴 끝 시점(-2.5,1511.9,179 / 피치3, 요-90.35)에서 문 앞(y 640)까지 1.4초에 돌진, 1.07~1.5초 스윙도어가 안쪽으로 열림, 1.2~1.67초 흰색 페이드, 2초 끝. 레벨 액터: `HostEnterCamera`, `SaloonDoor_L/R`(새 문짝 메시 `SM_SaloonDoorLeaf`, 생성 스크립트 `SourceArt/Props/make_saloon_door_obj.py`), `HostEnterSequence`(태그 HostEnterSequence, 자동재생 끔) — 폴더 Cinematics/HostEnter.
+- 원래 문짝은 `SM_Saloon_Exterior_v2`에 붙어 있음. 이 메시의 재질 슬롯 4·5·6(WoodDark/WoodMid/Brass)은 문짝 전용이라, 메인메뉴의 Saloon_Exterior 액터에서만 그 슬롯을 `M_Invisible`로 덮고 새 문짝을 같은 자리에 둠(Lvl_Table 쪽 외벽은 그대로).
+- 연결: `UOreDealMenuFlow::PlayHostEnterThenOpenLevel`(새 C++ 파일, LevelSequence/MovieScene 모듈 추가) — 메뉴 위젯 제거 → 시퀀스 재생 → 끝나면 OpenLevel(Lvl_Table, listen). WBP_MainMenu의 CreateSession 성공 → 이 함수로 교체(시퀀스 액터가 없으면 바로 OpenLevel). Lvl_Table 도착 시 `AOreDealTablePlayerController::BeginPlay`에서 흰색→화면 0.9초 페이드인.
+- 확인: 단독 PIE에서 방 만들기 클릭 → 문 접근·열림·화이트아웃 → 테이블 대기실 페이드인.

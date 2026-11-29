@@ -216,6 +216,8 @@ void AOreDealTablePlayerController::BeginPlay()
 		SetBlueprintInt(TEXT("FocusIndex"), KeyboardFocusIndex);
 		SetBlueprintInt(TEXT("SelectedReveal"), INDEX_NONE);
 		bHasKeyboardFocusSnapshot = true;
+		// Arriving from the menu's "방 만들기" cinematic, which ends on a white screen: fade back in.
+		if (PlayerCameraManager) PlayerCameraManager->StartCameraFade(1.0f, 0.0f, 0.9f, FLinearColor::White, false, false);
 		InteractionWidget = FindOrCreateInteractionWidget(this);
 		if (InteractionWidget) InteractionWidget->AddToViewport(32000);
 		HandViewWidget = CreateWidget<UOreDealHandViewWidget>(this, UOreDealHandViewWidget::StaticClass());
@@ -241,7 +243,11 @@ void AOreDealTablePlayerController::NormalizeStoreCatalog()
 		else if (Item.Id == TEXT("WagonSlotUpgrade")) { Item.Cost = 5; Item.Amount = 1; Item.Grant = EOreDealStoreGrant::WagonSlotUpgrade; Item.GrantProperty = TEXT("WagonSlotUpgrade"); }
 		else if (Item.Id == TEXT("axe")) { Item.Name = TEXT("도끼"); Item.Cost = 3; Item.Amount = 1; Item.Grant = EOreDealStoreGrant::WoodAxe; Item.Description = FText::FromString(TEXT("카드를 뽑을 때 나무를 2개 얻습니다.")); }
 	else if (Item.Id == TEXT("bottle")) { Item.Cost = 1; Item.Amount = 1; Item.Grant = EOreDealStoreGrant::SpawnBottles; Item.Description = FText::FromString(TEXT("마차 왼쪽에 병 3개가 놓입니다. 왼쪽 클릭으로 들고, 오른쪽 클릭으로 마시거나 Space로 던집니다.")); }
-		else if (Item.Id == TEXT("ChaosCard")) Item.Grant = EOreDealStoreGrant::ChaosCard;
+		else if (Item.Id == TEXT("ChaosCard"))
+		{
+			Item.Grant = EOreDealStoreGrant::ChaosCard;
+			Item.Description = FText::FromString(TEXT("모든 플레이어의 패·중앙 카드·덱·버린 카드를 섞어, 각자 원래 장수만큼 다시 나눕니다."));
+		}
 		else if (Item.Id == TEXT("oil"))
 		{
 			Item.Name = TEXT("은근슬쩍");
@@ -1880,6 +1886,7 @@ void AOreDealTablePlayerController::CleanUpBoardWagonTexts()
 		Board->GetComponents<UTextRenderComponent>(TextComps);
 		for (UTextRenderComponent* TextComp : TextComps)
 		{
+			if (TextComp->GetName().StartsWith(TEXT("OreDealBrokenMark"))) continue; // broken-slot X stays
 			TextComp->SetText(FText::GetEmpty());
 			TextComp->SetVisibility(false, true);
 			TextComp->SetHiddenInGame(true);
@@ -2058,6 +2065,41 @@ void AOreDealTablePlayerController::UpdateWagonStackLabels()
 			Label->SetVisibility(Count > 0);
 			Label->SetWorldLocation(Pivot->GetComponentLocation() + Pivot->GetRightVector() * 10.0f + Pivot->GetUpVector() * 8.0f);
 			Label->SetWorldRotation((CameraLocation - Label->GetComponentLocation()).Rotation());
+
+			// A slot broken by "은근슬쩍" gets a red X over it (it cannot be sold until repaired);
+			// before, nothing on the table showed it.
+			const UOreDealWagonStateComponent* WagonState = Board->FindComponentByClass<UOreDealWagonStateComponent>();
+			const bool bBroken = WagonState && WagonState->IsBroken(Slot);
+			const FName MarkName(*FString::Printf(TEXT("OreDealBrokenMark%d"), Slot));
+			UTextRenderComponent* Mark = nullptr;
+			for (UActorComponent* Component : Board->GetComponents())
+				if (Component && Component->GetFName() == MarkName) { Mark = Cast<UTextRenderComponent>(Component); break; }
+			if (!Mark && bBroken)
+			{
+				Mark = NewObject<UTextRenderComponent>(Board, MarkName);
+				Mark->SetupAttachment(Board->GetRootComponent());
+				Mark->SetHorizontalAlignment(EHTA_Center);
+				Mark->SetVerticalAlignment(EVRTA_TextCenter);
+				Mark->SetWorldSize(9.0f);
+				Mark->SetTextRenderColor(FColor(220, 30, 20));
+				Mark->SetText(FText::FromString(TEXT("X\nBROKEN")));
+				Mark->SetCastShadow(false);
+				Mark->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Mark->RegisterComponent();
+			}
+			if (Mark)
+			{
+				Mark->SetVisibility(bBroken);
+				if (bBroken)
+				{
+					const FVector Base = FVector(Pivot->GetComponentLocation().X, Pivot->GetComponentLocation().Y, Board->GetActorLocation().Z + 6.0f); // just above the painted wagon, in front of the hand
+					Mark->SetWorldLocation(Base + (CameraLocation - Base).GetSafeNormal() * 2.0f);
+					Mark->SetWorldRotation((CameraLocation - Mark->GetComponentLocation()).Rotation());
+					Mark->SetWorldScale3D(FVector::OneVector);
+					if (Mark->Text.IsEmpty()) Mark->SetText(FText::FromString(TEXT("X\nBROKEN")));
+					Mark->SetHiddenInGame(false);
+				}
+			}
 		}
 	}
 }
@@ -2686,6 +2728,13 @@ static FAutoConsoleCommandWithWorldAndArgs GOreDealTestClickButtonCommand(
 			const FVector2D Center = Button->GetCachedGeometry().GetAbsolutePositionAtCoordinates(FVector2D(0.5f, 0.5f));
 			FSlateApplication& Slate = FSlateApplication::Get();
 			const FModifierKeysState Modifiers;
+			{
+				// Report what Slate hit-tests at that point (the click goes to the top-most widget).
+				TArray<TSharedRef<SWindow>> Windows;
+				Slate.GetAllVisibleWindowsOrdered(Windows);
+				const FWidgetPath Path = Slate.LocateWindowUnderMouse(Center, Windows);
+				UE_LOG(LogTemp, Display, TEXT("Ore Deal test: under cursor -> %s"), Path.IsValid() ? *Path.Widgets.Last().Widget->ToString() : TEXT("(nothing)"));
+			}
 			Slate.ProcessMouseMoveEvent(FPointerEvent(0, Center, Center, TSet<FKey>(), EKeys::Invalid, 0.0f, Modifiers));
 			Slate.ProcessMouseButtonDownEvent(nullptr, FPointerEvent(0, Center, Center, TSet<FKey>({ EKeys::LeftMouseButton }), EKeys::LeftMouseButton, 0.0f, Modifiers));
 			Slate.ProcessMouseButtonUpEvent(FPointerEvent(0, Center, Center, TSet<FKey>(), EKeys::LeftMouseButton, 0.0f, Modifiers));

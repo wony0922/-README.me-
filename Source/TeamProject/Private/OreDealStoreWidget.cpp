@@ -52,6 +52,9 @@ namespace
 	constexpr float TagH = 72.0f;
 
 	// Middle of the tan content area (used by the sell page and the confirm box).
+	/** Long player names (e.g. PIE "BOOK-RCKCLNIG7P-395C") overflow the cards and dialogs. */
+	FString ShortStoreName(const FString& Name) { return Name.Len() > 12 ? Name.Left(11) + TEXT("…") : Name; }
+
 	constexpr float ContentCenterX = 679.0f;
 	constexpr float ContentCenterY = 419.0f;
 
@@ -395,8 +398,8 @@ void UOreDealStoreWidget::Build()
 	ConfirmLayer = AddPage(40);
 	AddImage(ConfirmLayer, nullptr, 0.0f, 0.0f, PanelW, PanelH, 0)->SetColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.4f));
 	AddImage(ConfirmLayer, PaperTexture, ContentCenterX - ConfirmW * 0.5f, ContentCenterY - ConfirmH * 0.5f, ConfirmW, ConfirmH, 1, PaperMargin);
-	ConfirmTitle = AddText(ConfirmLayer, 24, Ink(), ContentCenterX, ContentCenterY - 70.0f, FVector2D(0.5f, 0.5f), 2);
-	ConfirmBody = AddText(ConfirmLayer, 16, Ink(), ContentCenterX, ContentCenterY - 22.0f, FVector2D(0.5f, 0.5f), 2);
+	ConfirmTitle = AddText(ConfirmLayer, 24, Ink(), ContentCenterX, ContentCenterY - 84.0f, FVector2D(0.5f, 0.5f), 2);
+	ConfirmBody = AddText(ConfirmLayer, 16, Ink(), ContentCenterX, ContentCenterY - 16.0f, FVector2D(0.5f, 0.5f), 2); // room for 3 lines under the title
 	const TCHAR* ConfirmLabels[2] = { TEXT("구매"), TEXT("취소") };
 	for (int32 Index = 0; Index < 2; ++Index)
 	{
@@ -416,7 +419,8 @@ void UOreDealStoreWidget::Build()
 	SetLabel(GoldText, TEXT("0"));
 	WoodText = AddText(Panel, 27, Ink(), WoodTextX, GoldTextY, FVector2D(0.5f, 0.5f), 5);
 	SetLabel(WoodText, TEXT("0"));
-	NoticeText = AddText(Panel, 15, Bad(), 318.0f, GoldTextY, FVector2D(0.5f, 0.5f), 5);
+	// Centred between the item area and the gold/wood boxes (it used to run into the gold box).
+	NoticeText = AddText(Panel, 18, Bad(), ContentCenterX, GoldTextY - 64.0f, FVector2D(0.5f, 0.5f), 5);
 	NoticeText->SetVisibility(ESlateVisibility::Collapsed);
 	FocusImage = AddImage(Panel, FocusTexture, 0.0f, 0.0f, 0.0f, 0.0f, 60, FocusMargin);
 }
@@ -946,7 +950,7 @@ void UOreDealStoreWidget::RefreshView()
 			const bool bPresent = Current.PlayerStatuses.IsValidIndex(Index);
 			const FOreDealStoreState::FPlayerStatus Empty;
 			const auto& Status = bPresent ? Current.PlayerStatuses[Index] : Empty;
-			SetLabel(PlayerNameTexts[Index], bPresent ? FString::Printf(TEXT("%d위  %s"), Status.Rank, *Status.Name) : TEXT("빈 자리"));
+			SetLabel(PlayerNameTexts[Index], bPresent ? FString::Printf(TEXT("%d위  %s"), Status.Rank, *ShortStoreName(Status.Name)) : TEXT("빈 자리"));
 			SetLabel(PlayerGoldTexts[Index], bPresent ? FString::Printf(TEXT("%d"), Status.Gold) : TEXT("—"));
 			SetLabel(PlayerWoodTexts[Index], bPresent ? FString::Printf(TEXT("%d"), Status.Wood) : TEXT("—"));
 			TArray<FString> ActiveItems;
@@ -971,9 +975,9 @@ void UOreDealStoreWidget::RefreshView()
 				if (Item->Id == TEXT("oil"))
 				{
 					const int32 Count = Current.OtherPlayerWagonCounts.IsValidIndex(TargetCursor) ? Current.OtherPlayerWagonCounts[TargetCursor] : 2;
-					SetLabel(ConfirmBody, FString::Printf(TEXT("상대: %s   ·   마차 %d/%d  (↑↓ 상대, ←→ 마차)"), PendingTarget ? *PendingTarget->GetPlayerName() : TEXT("?"), TargetWagonCursor + 1, Count));
+					SetLabel(ConfirmBody, FString::Printf(TEXT("상대 : %s\n마차 %d / %d\n↑↓ 상대 · ←→ 마차"), PendingTarget ? *ShortStoreName(PendingTarget->GetPlayerName()) : TEXT("?"), TargetWagonCursor + 1, Count));
 				}
-				else SetLabel(ConfirmBody, FString::Printf(TEXT("내 고장난 마차 %d 선택  (←→ 변경)"), TargetWagonCursor + 1));
+				else SetLabel(ConfirmBody, FString::Printf(TEXT("내 고장난 마차 %d\n←→ 변경"), TargetWagonCursor + 1));
 				SetLabel(ConfirmButtonTexts[0], TEXT("사용"));
 			}
 			else
