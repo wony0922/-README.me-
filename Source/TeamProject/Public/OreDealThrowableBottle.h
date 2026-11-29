@@ -16,6 +16,7 @@ public:
 	AOreDealThrowableBottle();
 	void InitializeBottle();
 	void SetHeld(bool bHeld);
+	void SetThrown(bool bThrown);
 	void BeginDrink();
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void NotifyHit(UPrimitiveComponent* MyComp, AActor* Other, UPrimitiveComponent* OtherComp, bool bSelfMoved,
@@ -29,6 +30,7 @@ private:
 	UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> BottleLabel;
 	UPROPERTY(VisibleAnywhere) TObjectPtr<UStaticMeshComponent> BottleCork;
 	bool bHeld = false;
+	bool bThrown = false;
 	bool bDrinking = false;
 	float DrinkElapsed = 0.0f;
 	FVector DrinkStartLocation = FVector::ZeroVector;

@@ -4,7 +4,9 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/GameStateBase.h"
+#include "EngineUtils.h"
 #include "OreDealAuctionBroker.h"
+#include "OreDealThrowableBottle.h"
 #include "OreDealWagonStateComponent.h"
 #include "OreDealStoreCatalog.h"
 #include "OreDealStoreWidget.h"
@@ -97,9 +99,10 @@ void UOreDealStoreComponent::SetStoreOpen(bool bOpen)
 		if (!Widget)
 		{
 			const AOreDealTablePlayerController* TablePC = Cast<AOreDealTablePlayerController>(GetOwnerController());
-			TSubclassOf<UOreDealStoreWidget> WidgetClass = UOreDealStoreWidget::StaticClass();
-			if (TablePC) WidgetClass = TablePC->GetStoreWidgetClass();
-			Widget = CreateWidget<UOreDealStoreWidget>(GetOwnerController(), WidgetClass);
+			// The native widget owns all three tabs, including the player progress page. A legacy
+			// BP_PC_Table subclass still draws the old item inventory on the third tab, so don't
+			// let that legacy page replace the progress screen.
+			Widget = CreateWidget<UOreDealStoreWidget>(GetOwnerController(), UOreDealStoreWidget::StaticClass());
 			if (!Widget) return;
 			Widget->AddToViewport(StoreZOrder);
 			Widget->OnBuyRequested.BindUObject(this, &UOreDealStoreComponent::RequestBuy);
@@ -182,17 +185,38 @@ void UOreDealStoreComponent::PushState(bool bRefreshWagons)
 					if (const FIntProperty* WoodProp = FindPlayerInt(Other, TEXT("Wood"))) Status.Wood = WoodProp->GetPropertyValue_InContainer(Other);
 					for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
 						if (const AOreDealTablePlayerController* OtherPC = Cast<AOreDealTablePlayerController>(It->Get()); OtherPC && OtherPC->PlayerState == Other)
+						{
 							Status.bHasAxe = OtherPC->bHasWoodAxe;
+							Status.bHasAIGlasses = OtherPC->bHasAIGlasses;
+							for (TActorIterator<AOreDealThrowableBottle> BottleIt(World); BottleIt; ++BottleIt)
+								if (BottleIt->GetOwner() == OtherPC) ++Status.BottleCount;
+						}
 					if (Other != GetOwnerPlayerState()) State.OtherPlayers.Add(Other);
+					AActor* Board = AOreDealAuctionBroker::FindBoardFor(World, Other->GetPawn());
 					int32 Count = 2;
-					if (AActor* Board = AOreDealAuctionBroker::FindBoardFor(World, Other->GetPawn()))
+					if (Board)
 						if (const FArrayProperty* TypesProp = FindFProperty<FArrayProperty>(Board->GetClass(), TEXT("wagonTypes")))
 						{
 							Count = FMath::Clamp(FScriptArrayHelper(TypesProp, TypesProp->ContainerPtrToValuePtr<void>(Board)).Num(), 1, 3);
 							Status.bHasWagonSlot = Count > 2;
 						}
+					if (const AOreDealTablePlayerController* OwnerPC = Cast<AOreDealTablePlayerController>(GetOwnerController()); OwnerPC && false && Board) // (old AI-glasses readout of opponents' plays; retired)
+					{
+						static const TCHAR* ResourceDisplayNames[] = { TEXT("돌"), TEXT("석탄"), TEXT("구리"), TEXT("철"), TEXT("은"), TEXT("금"), TEXT("다이아몬드"), TEXT("아다만티움") };
+						TArray<int32> Used;
+						if (const AOreDealAuctionBroker* Broker = AOreDealAuctionBroker::Find(this)) Broker->GetPlayedCardCounts(Other, Used);
+						for (int32 Resource = 0; Resource < Used.Num() && Resource < UE_ARRAY_COUNT(ResourceDisplayNames); ++Resource)
+							if (Used[Resource] > 0)
+							{
+								if (!Status.PlayedCards.IsEmpty()) Status.PlayedCards += TEXT("  ·  ");
+								Status.PlayedCards += FString::Printf(TEXT("%s %d"), ResourceDisplayNames[Resource], Used[Resource]);
+							}
+					}
 					if (Other != GetOwnerPlayerState()) State.OtherPlayerWagonCounts.Add(Count);
 				}
+		State.PlayerStatuses.Sort([](const auto& A, const auto& B) { return A.Gold > B.Gold; });
+		for (int32 Index = 0; Index < State.PlayerStatuses.Num(); ++Index)
+			State.PlayerStatuses[Index].Rank = Index > 0 && State.PlayerStatuses[Index].Gold == State.PlayerStatuses[Index - 1].Gold ? State.PlayerStatuses[Index - 1].Rank : Index + 1;
 	Widget->ApplyState(State);
 }
 

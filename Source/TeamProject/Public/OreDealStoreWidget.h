@@ -30,8 +30,12 @@ struct FOreDealStoreState
 		int32 Gold = 0;
 		int32 Wood = 0;
 		bool bHasAxe = false;
+		bool bHasAIGlasses = false;
+		int32 BottleCount = 0;
 		bool bHasWagonSlot = false;
-		bool operator==(const FPlayerStatus& Other) const { return Name == Other.Name && Gold == Other.Gold && Wood == Other.Wood && bHasAxe == Other.bHasAxe && bHasWagonSlot == Other.bHasWagonSlot; }
+		FString PlayedCards;
+		int32 Rank = 0;
+		bool operator==(const FPlayerStatus& Other) const { return Name == Other.Name && Gold == Other.Gold && Wood == Other.Wood && bHasAxe == Other.bHasAxe && bHasAIGlasses == Other.bHasAIGlasses && BottleCount == Other.BottleCount && bHasWagonSlot == Other.bHasWagonSlot && PlayedCards == Other.PlayedCards && Rank == Other.Rank; }
 	};
 	TArray<FPlayerStatus> PlayerStatuses;
 };
@@ -126,8 +130,8 @@ private:
 	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> PlayerNameTexts;
 	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> PlayerGoldTexts;
 	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> PlayerWoodTexts;
-	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> PlayerAxeTexts;
-	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> PlayerWagonTexts;
+	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> PlayerItemStatusTexts;
+	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> PlayerPlayedCardTexts;
 	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> SellTitles;
 	UPROPERTY(Transient) TArray<TObjectPtr<UImage>> SellFrames;
 	UPROPERTY(Transient) TArray<TObjectPtr<UImage>> SellCards;

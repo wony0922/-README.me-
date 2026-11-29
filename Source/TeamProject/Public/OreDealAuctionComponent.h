@@ -50,6 +50,11 @@ public:
 	bool IsPickerOpen() const { return LocalMode == EOreDealAuctionLocalMode::RequestLotPick || LocalMode == EOreDealAuctionLocalMode::RequestOfferPick; }
 	bool IsRequestHandPickerOpen() const { return LocalMode == EOreDealAuctionLocalMode::RequestOfferPick; }
 	bool IsAuctionRunning() const;
+	/**
+	 * Upper-right control guide for the trade stage: a mode title ("중앙 카드 선택" / "마차 슬롯 선택" /
+	 * "거래 요청" ...) followed by one key per line. Shown in WBP_HUD's TxtTurn panel via the turn bridge.
+	 */
+	FString BuildControlGuide() const;
 
 	UFUNCTION(Server, Reliable) void ServerPickReveal(const TArray<int32>& RevealIndices);
 	UFUNCTION(Server, Reliable) void ServerSubmitTradeRequest(const TArray<int32>& RevealIndices, const TArray<int32>& HandIndices);

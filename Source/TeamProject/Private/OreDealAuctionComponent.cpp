@@ -62,7 +62,11 @@ namespace
 		CardBaseMaterial->GetAllTextureParameterInfo(TextureParameters, TextureParameterIds);
 		for (int32 Index = 0; Index < UE_ARRAY_COUNT(HandCardTexturePaths); ++Index)
 		{
+			// BP_SeatedPlayer still ships the old 5-type list (Stone, Coal, Gold, Iron, Diamond), so slots
+			// 2 and 4 showed Gold/Diamond faces for Copper/Silver. Replace anything that is not our own
+			// card-face instance so all 8 resources use their own texture.
 			UMaterialInstanceDynamic* Dynamic = Cast<UMaterialInstanceDynamic>(MaterialElement->GetObjectPropertyValue(Materials.GetRawPtr(Index)));
+			if (Dynamic && (Dynamic->Parent != CardBaseMaterial.Get() || Dynamic->GetOuter() != Pawn)) Dynamic = nullptr;
 			const bool bNeedsTextureSetup = Dynamic == nullptr;
 			if (!Dynamic)
 			{
@@ -121,7 +125,9 @@ namespace
 		FloatCardBase->GetAllTextureParameterInfo(Parameters, ParameterIds);
 		for (int32 Index = 0; Index < UE_ARRAY_COUNT(HandCardTexturePaths); ++Index)
 		{
+			// Same for BP_CardBoard.FloatMats (old 5-type MI_CardFloat_* list).
 			UMaterialInstanceDynamic* Dynamic = Cast<UMaterialInstanceDynamic>(MaterialElement->GetObjectPropertyValue(Materials.GetRawPtr(Index)));
+			if (Dynamic && (Dynamic->Parent != FloatCardBase.Get() || Dynamic->GetOuter() != Board)) Dynamic = nullptr;
 			const bool bNeedsTextureSetup = Dynamic == nullptr;
 			if (!Dynamic)
 			{
@@ -518,7 +524,7 @@ bool UOreDealAuctionComponent::HandleInputKey(const FKey& Key, EInputEvent Event
 		RefreshHud();
 		return true;
 	}
-	if (Key == EKeys::Tab && bPressed && Stage == EOreDealAuctionStage::PickReveal && IsActivePlayer())
+	if (Key == EKeys::R && bPressed && Stage == EOreDealAuctionStage::PickReveal && IsActivePlayer())
 	{
 		bActiveRequestBrowser = !bActiveRequestBrowser;
 		UpdateLocalState();
@@ -594,7 +600,7 @@ bool UOreDealAuctionComponent::HandleInputKey(const FKey& Key, EInputEvent Event
 	}
 
 	case EOreDealAuctionLocalMode::PartnerPick:
-		if (Key == EKeys::Tab && bPressed) { bActiveRequestBrowser = false; UpdateLocalState(); RefreshHud(); return true; }
+		if (Key == EKeys::R && bPressed) { bActiveRequestBrowser = false; UpdateLocalState(); RefreshHud(); return true; }
 		if (Key != EKeys::A && Key != EKeys::D && Key != EKeys::SpaceBar) return false;
 		if (!bPressed) return true;
 		if ((Key == EKeys::A || Key == EKeys::D) && Count > 0)
@@ -754,7 +760,7 @@ void UOreDealAuctionComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 		HandCardMaterialRefreshElapsed = 0.0f;
 		for (TActorIterator<APawn> It(GetWorld()); It; ++It) EnsureHandCardFaces(*It);
 		for (TActorIterator<AActor> It(GetWorld()); It; ++It)
-			if (*It && (*It)->GetClass()->GetName() == TEXT("BP_CardBoard_C")) EnsureBoardCardFaces(*It);
+			if (*It && ((*It)->GetClass()->GetName() == TEXT("BP_CardBoard_C") || (*It)->GetClass()->GetName() == TEXT("BP_CardDeck_C"))) EnsureBoardCardFaces(*It); // the deck has the same old 5-entry FloatMats
 	}
 	GetBroker();
 
@@ -766,7 +772,10 @@ void UOreDealAuctionComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 			Hud->SetTradeDecisionCallbacks(
 				FSimpleDelegate::CreateLambda([this]() { if (!bAwaitingServer) { BeginAwait(); ServerResolveTradeRequest(true); } }),
 				FSimpleDelegate::CreateLambda([this]() { if (!bAwaitingServer) { BeginAwait(); ServerResolveTradeRequest(false); } }));
-			Hud->AddToViewport(30500);
+			// Above the always-visible interaction (32000) and inventory (33000) layers, which are
+			// full-screen hit-testable widgets and swallowed clicks on the trade request buttons.
+			// The store (34000) stays on top.
+			Hud->AddToViewport(33500);
 		}
 	}
 	if (!Display.IsValid())
@@ -788,6 +797,93 @@ void UOreDealAuctionComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	Hud = nullptr;
 	if (Display.IsValid()) Display->Destroy();
 	Super::EndPlay(EndPlayReason);
+}
+
+FString UOreDealAuctionComponent::BuildControlGuide() const
+{
+	if (!Broker.IsValid() || Broker->GetStage() == EOreDealAuctionStage::Idle) return FString();
+	const bool bActive = IsActivePlayer();
+	const EOreDealAuctionStage Stage = Broker->GetStage();
+	TArray<int32> Pending;
+	GetMyPending(Pending);
+	TArray<FString> Lines;
+	auto Title = [&Lines](const TCHAR* Text) { Lines.Add(FString::Printf(TEXT("【 %s 】"), Text)); };
+	auto Key = [&Lines](const TCHAR* Keys, const TCHAR* Action) { Lines.Add(FString::Printf(TEXT("%s  :  %s"), Keys, Action)); };
+
+	switch (LocalMode)
+	{
+	case EOreDealAuctionLocalMode::PickReveal:
+		Title(TEXT("중앙 카드 선택 모드"));
+		Key(TEXT("A / D"), TEXT("카드 이동"));
+		Key(TEXT("C"), TEXT("선택 (최대 2장)"));
+		Key(TEXT("Space"), TEXT("가져가기"));
+		if (!Pending.IsEmpty()) Key(TEXT("X"), TEXT("가져간 카드 되돌리기"));
+		Key(TEXT("! 캐릭터 클릭"), TEXT("요청 보기"));
+		Key(TEXT("R"), TEXT("요청 목록"));
+		Key(TEXT("E"), TEXT("마차 슬롯 모드로"));
+		break;
+	case EOreDealAuctionLocalMode::PartnerPick:
+		Title(TEXT("거래 요청 고르기"));
+		Key(TEXT("A / D"), TEXT("요청자 이동"));
+		Key(TEXT("Space"), TEXT("요청 열기"));
+		Key(TEXT("R"), TEXT("중앙 카드 모드로"));
+		break;
+	case EOreDealAuctionLocalMode::RequestReview:
+	case EOreDealAuctionLocalMode::ConfirmTrade:
+		Title(TEXT("거래 요청 확인"));
+		Lines.Add(TEXT("가운데 창의 버튼 클릭"));
+		Key(TEXT("C"), TEXT("거래한다"));
+		Key(TEXT("Space"), TEXT("취소한다"));
+		break;
+	case EOreDealAuctionLocalMode::RequestLotPick:
+		Title(TEXT("요청 1/2 · 받을 카드"));
+		Key(TEXT("A / D"), TEXT("카드 이동"));
+		Key(TEXT("C"), TEXT("선택 (0~2장)"));
+		Key(TEXT("Space"), TEXT("다음 (0장=취소)"));
+		break;
+	case EOreDealAuctionLocalMode::RequestOfferPick:
+		Title(TEXT("요청 2/2 · 줄 카드"));
+		Key(TEXT("Z / X"), TEXT("손패 이동"));
+		Key(TEXT("C"), TEXT("선택"));
+		Key(TEXT("Space"), TEXT("요청 완료"));
+		break;
+	case EOreDealAuctionLocalMode::HandPlant:
+		Title(TEXT("마차 슬롯 선택 모드"));
+		Key(TEXT("A / D"), TEXT("슬롯 이동"));
+		Key(TEXT("Space"), Pending.IsEmpty() ? TEXT("손패 맨 앞 카드 심기") : TEXT("받은 카드 심기"));
+		if (bActive && Stage == EOreDealAuctionStage::PickReveal && !Pending.IsEmpty()) Key(TEXT("X"), TEXT("가져간 카드 되돌리기"));
+		Key(TEXT("E"), bActive ? TEXT("중앙 카드 모드로") : TEXT("모드 종료"));
+		break;
+	case EOreDealAuctionLocalMode::Waiting:
+	default:
+		if (Stage == EOreDealAuctionStage::Consume)
+		{
+			Title(TEXT("마차 슬롯 선택 모드"));
+			if (Pending.IsEmpty()) Lines.Add(TEXT("다른 플레이어의 배치를 기다리는 중"));
+			else
+			{
+				Key(TEXT("A / D"), TEXT("슬롯 이동"));
+				Key(TEXT("Space"), TEXT("받은 카드 심기"));
+			}
+			break;
+		}
+		{
+			const FOreDealAuctionSeat* Seat = Broker->FindSeat(GetOwnerPlayerState());
+			const bool bRequested = Seat && Seat->bConfirmed && !Seat->RequestedRevealIndices.IsEmpty();
+			const bool bAwaitingPartner = Stage == EOreDealAuctionStage::ConfirmTrade && bActive;
+			Title(bAwaitingPartner ? TEXT("상대의 최종 결정 대기") : bRequested ? TEXT("거래 요청 완료 (머리 위 !)") : TEXT("대기"));
+			if (!bActive) Key(TEXT("C"), bRequested ? TEXT("요청 수정") : TEXT("거래 요청 만들기"));
+			Key(TEXT("E"), TEXT("마차 슬롯 모드로"));
+			if (!Pending.IsEmpty() && Stage == EOreDealAuctionStage::PickReveal)
+			{
+				Key(TEXT("A / D"), TEXT("슬롯 이동"));
+				Key(TEXT("Space"), TEXT("받은 카드 심기"));
+			}
+		}
+		break;
+	}
+	if (!Pending.IsEmpty()) Lines.Add(FString::Printf(TEXT("※ 심어야 할 카드 %d장"), Pending.Num()));
+	return FString::Join(Lines, TEXT("\n"));
 }
 
 void UOreDealAuctionComponent::RefreshHud()
@@ -820,6 +916,9 @@ void UOreDealAuctionComponent::RefreshHud()
 		State.PickerHint = TEXT("거래 요청 작성 / 수정: C · 손패 심기: E · 대기 중"); break;
 	default: break;
 	}
+	// The trade-stage controls now live in the single upper-right guide (BuildControlGuide via
+	// WBP_HUD.TxtTurn). The separate TurnInfo panel overlapped it on non-active players.
+	State.bTurnInfoVisible = false;
 	if (bRequestPick)
 	{
 		State.bPickerOpen = true;
@@ -845,9 +944,10 @@ void UOreDealAuctionComponent::RefreshHud()
 			for (int32 Index : Seat->RequestedRevealIndices)
 				if (Central.IsValidIndex(Index)) { Wanted.Add(Names[FMath::Clamp(Central[Index], 0, UE_ARRAY_COUNT(Names) - 1)]); State.TradeWantedCards.Add(Central[Index]); }
 			for (int32 Card : Seat->OfferCards) { Payment.Add(Names[FMath::Clamp(Card, 0, UE_ARRAY_COUNT(Names) - 1)]); State.TradeOfferedCards.Add(Card); }
-			State.TradeModalText = FString::Printf(TEXT("%s의 거래 요청\n가져갈 카드: %s\n대가 카드: %s"),
-				*AOreDealAuctionBroker::GetDisplayName(Requester), *FString::Join(Wanted, TEXT(", ")),
-				Payment.IsEmpty() ? TEXT("없음") : *FString::Join(Payment, TEXT(", ")));
+			// Title only: the card pictures below already show what is traded.
+			State.TradeModalText = Requester == GetOwnerPlayerState()
+				? FString(TEXT("내 거래 요청 · 최종 확인"))
+				: FString::Printf(TEXT("%s의 거래 요청"), *AOreDealAuctionBroker::GetDisplayName(Requester));
 			State.TradeAcceptLabel = TEXT("거래한다");
 		}
 	}
@@ -931,8 +1031,8 @@ void UOreDealAuctionComponent::RefreshDisplay()
 				if (Marker)
 				{
 					Marker->SetText(FText::FromString(TEXT("!")));
-					Marker->SetTextRenderColor(FColor(255, 205, 30));
-					Marker->SetWorldSize(72.0f);
+					Marker->SetTextRenderColor(FColor(255, 225, 0));
+					Marker->SetWorldSize(70.0f);
 					Marker->SetHorizontalAlignment(EHTA_Center);
 					Marker->SetVerticalAlignment(EVRTA_TextCenter);
 					Marker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -942,7 +1042,7 @@ void UOreDealAuctionComponent::RefreshDisplay()
 			}
 			if (Marker)
 			{
-				const FVector MarkerLocation(Pawn->GetActorLocation().X, Pawn->GetActorLocation().Y, HeadTopZ(Pawn) + 48.0f);
+				const FVector MarkerLocation(Pawn->GetActorLocation().X, Pawn->GetActorLocation().Y, HeadTopZ(Pawn) + 42.0f); // bottom of the 70 cm glyph clears the head
 				Marker->SetWorldLocation(MarkerLocation);
 				Marker->SetWorldRotation(FRotator(0.0f, CameraRotation.Yaw + 180.0f, 0.0f));
 				Marker->SetVisibility(true);

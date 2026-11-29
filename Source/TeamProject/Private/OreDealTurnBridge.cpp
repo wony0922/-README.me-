@@ -174,45 +174,27 @@ FText UOreDealTurnBridge::GetTurnStageLabel(AActor* CardDeck)
 			return FText::FromString(TEXT("Space를 눌러 결과창으로 넘어가기"));
 	const bool bLocalTurn = LocalPC && TurnPlayer && LocalPC->PlayerState == TurnPlayer;
 	const FString TurnLabel = bLocalTurn ? TEXT("내 턴") : TurnPlayer
-		? FString::Printf(TEXT("%s 턴"), *AOreDealAuctionBroker::GetDisplayName(TurnPlayer))
+		? FString::Printf(TEXT("%s 턴"), *[&]() { FString Name = AOreDealAuctionBroker::GetDisplayName(TurnPlayer); return Name.Len() > 12 ? Name.Left(11) + TEXT("…") : Name; }())
 		: FString(TEXT("진행 중"));
 
-	switch (PhaseProperty->GetPropertyValue_InContainer(CardDeck))
+	const int32 Phase = PhaseProperty->GetPropertyValue_InContainer(CardDeck);
+	// Every player may act during the trade stage, so its guide is built from the local player's own
+	// auction mode (UOreDealAuctionComponent::BuildControlGuide). Outside it only the turn player acts.
+	const UOreDealAuctionComponent* LocalAuction = LocalPC ? LocalPC->FindComponentByClass<UOreDealAuctionComponent>() : nullptr;
+	const FString Guide = LocalAuction ? LocalAuction->BuildControlGuide() : FString();
+	static const TCHAR* PhaseNames[] = { TEXT("1/4 매립"), TEXT("2/4 거래"), TEXT("3/4 배치"), TEXT("4/4 보급") };
+	const FString PhaseName = Phase >= 0 && Phase < UE_ARRAY_COUNT(PhaseNames) ? FString(PhaseNames[Phase]) : FString(TEXT("진행 중"));
+	if ((Phase == 1 || Phase == 2) && !Guide.IsEmpty())
+		return FText::FromString(FString::Printf(TEXT("▶ %s · %s\n%s"), *TurnLabel, *PhaseName, *Guide));
+	if (!bLocalTurn)
+		return FText::FromString(FString::Printf(TEXT("▶ %s · %s\n【 관전 】\n마우스  :  시야 회전\n휠 클릭  :  이모트"), *TurnLabel, *PhaseName));
+	switch (Phase)
 	{
-	// The old full-width auction banner is gone. Keep ownership and the active auction choice
-	// in the compact phase label so clients can distinguish their action from an opponent's.
-	case 0: return FText::FromString(FString::Printf(TEXT("▶ %s (1/4 매립)\nA/D 마차 · Space 배치 · E 확정"), *TurnLabel));
-	case 1:
-	{
-		if (AOreDealAuctionBroker* Broker = AOreDealAuctionBroker::Find(CardDeck))
-		{
-			if (!bLocalTurn && LocalPC)
-				if (UOreDealAuctionComponent* Auction = LocalPC->FindComponentByClass<UOreDealAuctionComponent>())
-					if (Broker->GetStage() == EOreDealAuctionStage::PickReveal && Auction->IsPickerOpen())
-						return FText::FromString(Auction->IsRequestHandPickerOpen()
-							? TEXT("▶ 거래 대가 선택 (2/4 거래)\nZ/X 손패 · C 선택 · Space 확정")
-							: TEXT("▶ 거래 카드 선택 (2/4 거래)\nA/D 중앙 카드 · C 선택 · Space 다음"));
-			FString Action;
-			switch (Broker->GetStage())
-			{
-			case EOreDealAuctionStage::PickReveal:
-				Action = bLocalTurn ? TEXT("A/D 중앙 카드 · C 선택 · Space 가져오기 · Tab 요청 확인 · E 손패 심기") : TEXT("C 거래 요청 · E 손패 심기 · 요청 수정 가능 · 완료 시 머리 위 ! 표시"); break;
-			case EOreDealAuctionStage::RequestReview:
-				Action = bLocalTurn ? TEXT("거래 요청 검토 · C 수락 · Space 거절 · E 손패 심기") : TEXT("C 거래 요청 · E 손패 심기 · 요청 수정 가능"); break;
-			case EOreDealAuctionStage::ConfirmTrade:
-				Action = Broker->GetFocusedPartner() == (LocalPC ? LocalPC->PlayerState : nullptr) ? TEXT("거래 최종 결정 · C 수락 · Space 거절 · E 손패 심기") : TEXT("C 거래 요청 · E 손패 심기 · 요청 수정 가능 · 상대 최종 확인 중"); break;
-			case EOreDealAuctionStage::Consume:
-				Action = TEXT("거래한 카드를 마차에 배치 중 · A/D 마차 · Space 배치"); break;
-			default:
-				Action = bLocalTurn ? TEXT("거래 진행 중") : TEXT("상대 거래를 기다리는 중"); break;
-			}
-			return FText::FromString(FString::Printf(TEXT("▶ %s (2/4 거래)\n%s"), *TurnLabel, *Action));
-		}
-		return FText::FromString(FString::Printf(TEXT("▶ %s (2/4 거래)"), *TurnLabel));
-	}
-	case 2: return FText::FromString(FString::Printf(TEXT("▶ %s (3/4 배치)\nA/D 마차 · Space 배치"), *TurnLabel));
-	case 3: return FText::FromString(FString::Printf(TEXT("▶ %s (4/4 보급)\nW 드로우 · E 턴 종료"), *TurnLabel));
-	default: return FText::FromString(FString::Printf(TEXT("▶ %s\nE 단계 진행"), *TurnLabel));
+	case 0: return FText::FromString(FString::Printf(TEXT("▶ %s · 1/4 매립\n【 마차 슬롯 선택 모드 】\nA / D  :  슬롯 이동\nSpace  :  손패 심기\nE  :  확정"), *TurnLabel));
+	case 1: return FText::FromString(FString::Printf(TEXT("▶ %s · 2/4 거래"), *TurnLabel));
+	case 2: return FText::FromString(FString::Printf(TEXT("▶ %s · 3/4 배치\n【 마차 슬롯 선택 모드 】\nA / D  :  슬롯 이동\nSpace  :  배치"), *TurnLabel));
+	case 3: return FText::FromString(FString::Printf(TEXT("▶ %s · 4/4 보급\n【 카드 보충 】\nW / 덱 클릭  :  드로우\nE  :  턴 종료"), *TurnLabel));
+	default: return FText::FromString(FString::Printf(TEXT("▶ %s\nE  :  단계 진행"), *TurnLabel));
 	}
 }
 

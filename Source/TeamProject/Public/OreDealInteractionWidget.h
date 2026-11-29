@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/Button.h"
+#include "Engine/TimerHandle.h"
 #include "OreDealMarketBroker.h"
 #include "OreDealInteractionWidget.generated.h"
 
@@ -20,6 +21,7 @@ private:
 };
 
 class UBorder;
+class UImage;
 class UButton;
 class UCanvasPanel;
 class UCanvasPanelSlot;
@@ -50,6 +52,8 @@ public:
 	bool IsSalesOpen() const { return bSalesOpen; }
 	void AddChatMessage(const FString& Sender, const FString& Message);
 	void ShowSaleToast(const FString& Resource, int32 Count);
+	/** Big item picture in the middle of the screen: pops in, holds for about a second, then fades out. */
+	void ShowItemSplash(UTexture2D* Texture);
 	FString GetChatDraft() const;
 	UEditableTextBox* GetChatInputWidget() const { return ChatInput.Get(); }
 	void RefreshSales();
@@ -59,6 +63,8 @@ public:
 	void SetHandRackScreenPosition(const FVector2D& RackScreenPosition, const FVector2D& ViewportSize);
 	void MoveHandSelection(int32 Delta);
 	void SetDrawPromptVisible(bool bVisible);
+	/** "Tab : AI 안경" line under the store button, shown once the AI glasses are owned. */
+	void SetAIGlassesHintVisible(bool bVisible);
 	void SetDrawPromptPosition(const FVector2D& ScreenPosition);
 	void SetMarketOpen(bool bOpen);
 	bool IsMarketOpen() const { return bMarketOpen; }
@@ -73,6 +79,7 @@ public:
 	void OnChatTextCommitted(const FText& Text, ETextCommit::Type CommitMethod);
 
 	UFUNCTION() void OnMerchantClicked();
+	UFUNCTION() void OnAIGlassesClicked();
 	UFUNCTION() void OnCloseSalesClicked();
 	UFUNCTION() void OnCloseHandRackClicked();
 	UFUNCTION() void OnSell0Clicked();
@@ -89,6 +96,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UCanvasPanel> RootCanvas;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> ReticleText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> DrawPromptText;
+	UPROPERTY(Transient) TObjectPtr<UButton> AIGlassesHint;
 	UPROPERTY(Transient) TObjectPtr<UBorder> MarketPanel;
 	UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> MarketSlot;
 	UPROPERTY(Transient) TArray<TObjectPtr<UBorder>> MarketRevealPanels;
@@ -106,9 +114,11 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> ChatSlot;
 	UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> HandRackSlot;
 	UPROPERTY(Transient) TObjectPtr<UScrollBox> ChatScroll;
+	FTimerHandle ChatScrollFollowUp;
 	UPROPERTY(Transient) TObjectPtr<UEditableTextBox> ChatInput;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> ToastText;
 	UPROPERTY(Transient) TObjectPtr<UBorder> ToastPanel;
+	UPROPERTY(Transient) TObjectPtr<UImage> ItemSplash;
 	UPROPERTY(Transient) TObjectPtr<UBorder> SalesPanel;
 	UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> SalesSlot;
 	UPROPERTY(Transient) TObjectPtr<UVerticalBox> SalesRows;
@@ -130,6 +140,7 @@ private:
 	int32 HandSelectionIndex = 0;
 	bool bSettingsOpen = false;
 	float ToastElapsed = 1000.0f;
+	float ItemSplashElapsed = 1000.0f;
 	float SalesRefreshElapsed = 0.0f;
 	float MarketRevealElapsed = 0.0f;
 	FVector2D MarketRevealOrigin = FVector2D::ZeroVector;

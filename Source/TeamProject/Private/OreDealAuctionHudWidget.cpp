@@ -15,7 +15,9 @@
 #include "Components/WrapBoxSlot.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Engine/Texture2D.h"
+#include "Styling/SlateTypes.h"
 
 namespace
 {
@@ -160,6 +162,22 @@ void UOreDealAuctionHudWidget::BuildRoot()
 		HintSlot->SetZOrder(10);
 	}
 
+	TurnInfoText = MakeLabel(WidgetTree, 15, InkColor);
+	TurnInfoText->SetJustification(ETextJustify::Right);
+	TurnInfoText->SetAutoWrapText(true);
+	TurnInfoText->SetWrapTextAt(520.0f);
+	TurnInfoText->SetVisibility(ESlateVisibility::Collapsed);
+	if (UCanvasPanelSlot* TurnInfoSlot = AddFramed(WidgetTree, RootCanvas, TurnInfoText, NotificationBrush(), FMargin(22.0f, 10.0f, 26.0f, 12.0f)))
+	{
+		TurnInfoSlot->SetAnchors(FAnchors(1.0f, 0.0f));
+		TurnInfoSlot->SetAlignment(FVector2D(1.0f, 0.0f));
+		TurnInfoSlot->SetAutoSize(true);
+		// The legacy phase guide is also shown at the upper-right on non-active players.
+		// Keep the trade-specific guide below it so the two speech panels do not overlap.
+		TurnInfoSlot->SetPosition(FVector2D(-ScreenMargin, ScreenMargin + 190.0f));
+		TurnInfoSlot->SetZOrder(15);
+	}
+
 	PendingCardWidget = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
 	PendingCardWidget->SetVisibility(ESlateVisibility::Collapsed);
 	if (UCanvasPanelSlot* CardSlot = RootCanvas->AddChildToCanvas(PendingCardWidget))
@@ -176,56 +194,81 @@ void UOreDealAuctionHudWidget::BuildRoot()
 	PendingText->SetVisibility(ESlateVisibility::Collapsed);
 	if (UCanvasPanelSlot* TextSlot = AddFramed(WidgetTree, RootCanvas, PendingText, NotificationBrush(), FMargin(24.0f, 10.0f, 30.0f, 12.0f)))
 	{
-		TextSlot->SetAnchors(FAnchors(1.0f, 0.0f));
-		TextSlot->SetAlignment(FVector2D(1.0f, 0.0f));
+		// Sits right above the bottom-right card it describes, clear of the upper-right control guide.
+		TextSlot->SetAnchors(FAnchors(1.0f, 1.0f));
+		TextSlot->SetAlignment(FVector2D(1.0f, 1.0f));
 		TextSlot->SetAutoSize(true);
-		TextSlot->SetPosition(FVector2D(-ScreenMargin, 230.0f));
+		TextSlot->SetPosition(FVector2D(-ScreenMargin, -(ScreenMargin + PendingCardHeight + 12.0f)));
 		TextSlot->SetZOrder(10);
 	}
 
+	// Trade request window, styled like the AI glasses panel: cream menu panel, plain ink text
+	// (no drop shadow, which made the pixel font look doubled), card pictures with the count under
+	// each card, and the dialogue pack's buttons.
 	TradeModal = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("TradeRequestModal"));
-	TradeModal->SetBrush(ModalBrush());
-	TradeModal->SetPadding(FMargin(28.0f, 24.0f));
-	TradeModal->SetHorizontalAlignment(HAlign_Center);
-	TradeModal->SetVerticalAlignment(VAlign_Center);
+	TradeModal->SetBrush(MakeAuctionDuiBrush(TEXT("MenuPanel"), 288, 220, 12, 8, 16, 8));
+	TradeModal->SetPadding(FMargin(40.0f, 30.0f, 40.0f, 30.0f));
+	TradeModal->SetHorizontalAlignment(HAlign_Fill);
+	TradeModal->SetVerticalAlignment(VAlign_Fill);
 	TradeModal->SetVisibility(ESlateVisibility::Collapsed);
 	if (UCanvasPanelSlot* ModalSlot = RootCanvas->AddChildToCanvas(TradeModal))
 	{
 		ModalSlot->SetAnchors(FAnchors(0.5f, 0.5f));
 		ModalSlot->SetAlignment(FVector2D(0.5f, 0.5f));
-		ModalSlot->SetSize(FVector2D(650.0f, 430.0f));
+		ModalSlot->SetAutoSize(true);
 		ModalSlot->SetZOrder(1000);
 	}
+	auto PlainLabel = [this](int32 Size, const FLinearColor& Color)
+	{
+		UTextBlock* Label = MakeLabel(WidgetTree, Size, Color);
+		Label->SetShadowColorAndOpacity(FLinearColor::Transparent);
+		Label->SetShadowOffset(FVector2D::ZeroVector);
+		return Label;
+	};
+	const FLinearColor Accent = FLinearColor(FColor(0xB5, 0x6C, 0x4C));
 	UVerticalBox* ModalContent = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
 	TradeModal->SetContent(ModalContent);
-	TradeModalTextBlock = MakeLabel(WidgetTree, 22, InkColor);
+	TradeModalTextBlock = PlainLabel(36, InkColor);
 	TradeModalTextBlock->SetJustification(ETextJustify::Center);
-	TradeModalTextBlock->SetAutoWrapText(true);
-	ModalContent->AddChildToVerticalBox(TradeModalTextBlock);
-	TradeWantedLabel = MakeLabel(WidgetTree, 16, InkColor);
-	TradeWantedLabel->SetText(FText::FromString(TEXT("받을 카드")));
-	ModalContent->AddChildToVerticalBox(TradeWantedLabel);
+	if (UVerticalBoxSlot* TitleSlot = ModalContent->AddChildToVerticalBox(TradeModalTextBlock)) { TitleSlot->SetHorizontalAlignment(HAlign_Center); TitleSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 6.0f)); }
+	TradeWantedLabel = PlainLabel(27, InkColor);
+	TradeWantedLabel->SetText(FText::FromString(TEXT("요청자가 가져갈 중앙 카드")));
+	if (UVerticalBoxSlot* LabelSlot = ModalContent->AddChildToVerticalBox(TradeWantedLabel)) { LabelSlot->SetHorizontalAlignment(HAlign_Left); LabelSlot->SetPadding(FMargin(0.0f, 10.0f, 0.0f, 6.0f)); }
 	TradeWantedRow = WidgetTree->ConstructWidget<UWrapBox>(UWrapBox::StaticClass());
-	ModalContent->AddChildToVerticalBox(TradeWantedRow);
-	TradeOfferedLabel = MakeLabel(WidgetTree, 16, InkColor);
-	TradeOfferedLabel->SetText(FText::FromString(TEXT("보낼 카드")));
-	ModalContent->AddChildToVerticalBox(TradeOfferedLabel);
+	if (UVerticalBoxSlot* RowSlot = ModalContent->AddChildToVerticalBox(TradeWantedRow)) RowSlot->SetHorizontalAlignment(HAlign_Center);
+	TradeOfferedLabel = PlainLabel(27, InkColor);
+	TradeOfferedLabel->SetText(FText::FromString(TEXT("요청자가 주는 대가 카드")));
+	if (UVerticalBoxSlot* LabelSlot = ModalContent->AddChildToVerticalBox(TradeOfferedLabel)) { LabelSlot->SetHorizontalAlignment(HAlign_Left); LabelSlot->SetPadding(FMargin(0.0f, 14.0f, 0.0f, 6.0f)); }
 	TradeOfferedRow = WidgetTree->ConstructWidget<UWrapBox>(UWrapBox::StaticClass());
-	ModalContent->AddChildToVerticalBox(TradeOfferedRow);
+	if (UVerticalBoxSlot* RowSlot = ModalContent->AddChildToVerticalBox(TradeOfferedRow)) RowSlot->SetHorizontalAlignment(HAlign_Center);
+	UTextBlock* ModalHint = PlainLabel(18, Accent);
+	ModalHint->SetText(FText::FromString(TEXT("C : 거래한다   ·   Space : 취소한다")));
+	if (UVerticalBoxSlot* HintSlot = ModalContent->AddChildToVerticalBox(ModalHint)) { HintSlot->SetHorizontalAlignment(HAlign_Center); HintSlot->SetPadding(FMargin(0.0f, 14.0f, 0.0f, 0.0f)); }
 	UHorizontalBox* ModalButtons = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
-	ModalContent->AddChildToVerticalBox(ModalButtons);
+	if (UVerticalBoxSlot* ButtonsSlot = ModalContent->AddChildToVerticalBox(ModalButtons)) { ButtonsSlot->SetHorizontalAlignment(HAlign_Center); ButtonsSlot->SetPadding(FMargin(0.0f, 8.0f, 0.0f, 0.0f)); }
+	FButtonStyle DuiButton;
+	DuiButton.SetNormal(MakeAuctionDuiBrush(TEXT("ButtonIdle"), 144, 32, 20, 14, 16, 10));
+	DuiButton.SetHovered(MakeAuctionDuiBrush(TEXT("ButtonHover"), 144, 32, 20, 14, 16, 10));
+	DuiButton.SetPressed(MakeAuctionDuiBrush(TEXT("ButtonPressed"), 144, 32, 20, 14, 16, 10));
+	DuiButton.SetNormalPadding(FMargin(26.0f, 4.0f, 26.0f, 8.0f));
+	DuiButton.SetPressedPadding(FMargin(26.0f, 6.0f, 26.0f, 6.0f));
 	TradeAcceptButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass());
 	TradeRejectButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass());
 	TradeAcceptButton->OnClicked.AddDynamic(this, &UOreDealAuctionHudWidget::HandleTradeAcceptClicked);
 	TradeRejectButton->OnClicked.AddDynamic(this, &UOreDealAuctionHudWidget::HandleTradeRejectClicked);
-	UTextBlock* AcceptLabel = MakeLabel(WidgetTree, 20, InkColor);
+	for (UButton* Button : { TradeAcceptButton.Get(), TradeRejectButton.Get() })
+	{
+		Button->SetStyle(DuiButton);
+		Button->SetBackgroundColor(FLinearColor::White);
+	}
+	UTextBlock* AcceptLabel = PlainLabel(27, InkColor);
 	AcceptLabel->SetText(FText::FromString(TEXT("거래한다")));
-	UTextBlock* RejectLabel = MakeLabel(WidgetTree, 20, InkColor);
+	UTextBlock* RejectLabel = PlainLabel(27, InkColor);
 	RejectLabel->SetText(FText::FromString(TEXT("취소한다")));
 	TradeAcceptButton->SetContent(AcceptLabel);
 	TradeRejectButton->SetContent(RejectLabel);
-	if (UHorizontalBoxSlot* AcceptSlot = ModalButtons->AddChildToHorizontalBox(TradeAcceptButton)) AcceptSlot->SetPadding(FMargin(8.0f));
-	if (UHorizontalBoxSlot* RejectSlot = ModalButtons->AddChildToHorizontalBox(TradeRejectButton)) RejectSlot->SetPadding(FMargin(8.0f));
+	if (UHorizontalBoxSlot* AcceptSlot = ModalButtons->AddChildToHorizontalBox(TradeAcceptButton)) AcceptSlot->SetPadding(FMargin(14.0f, 4.0f));
+	if (UHorizontalBoxSlot* RejectSlot = ModalButtons->AddChildToHorizontalBox(TradeRejectButton)) RejectSlot->SetPadding(FMargin(14.0f, 4.0f));
 }
 
 void UOreDealAuctionHudWidget::RebuildPicker(const TArray<int32>& Cards)
@@ -311,6 +354,11 @@ void UOreDealAuctionHudWidget::ApplyState(const FOreDealAuctionHudState& State)
 		PickerHintText->SetText(FText::FromString(State.PickerHint));
 		PickerHintText->SetVisibility(State.bPickerOpen && !State.PickerHint.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
+	if (TurnInfoText)
+	{
+		TurnInfoText->SetText(FText::FromString(State.TurnInfo));
+		TurnInfoText->SetVisibility(State.bTurnInfoVisible && !State.TurnInfo.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
 
 	// Taken cards queue: only the front card is visible; no browsing.
 	const bool bPending = !State.PendingCards.IsEmpty();
@@ -333,7 +381,7 @@ void UOreDealAuctionHudWidget::ApplyState(const FOreDealAuctionHudState& State)
 			}
 			const FString Controls = State.bPendingInputEnabled
 				? TEXT("A / D : 마차 선택   ·   Space : 배치")
-				: TEXT("거래가 모두 끝나면 배치할 수 있습니다");
+				: TEXT("E : 마차 슬롯 모드로 바꾼 뒤 배치");
 			static const TCHAR* ResourceNames[] = { TEXT("Rock"), TEXT("Coal"), TEXT("Copper"), TEXT("Iron"), TEXT("Silver"), TEXT("Gold"), TEXT("Diamond"), TEXT("Adamantium") };
 			const int32 Resource = State.PendingCards[0];
 			const FString CardName = Resource >= 0 && Resource < UE_ARRAY_COUNT(ResourceNames) ? FString(ResourceNames[Resource]) : FString(TEXT("?"));
@@ -341,6 +389,7 @@ void UOreDealAuctionHudWidget::ApplyState(const FOreDealAuctionHudState& State)
 		}
 	}
 	SyncFrame(PickerHintText);
+	SyncFrame(TurnInfoText);
 	SyncFrame(PendingText);
 }
 
@@ -355,22 +404,30 @@ void UOreDealAuctionHudWidget::RebuildTradeCards(UWrapBox* Row, const TArray<int
 	Resources.Sort();
 	for (int32 Resource : Resources)
 	{
-		USizeBox* Tile = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
-		Tile->SetWidthOverride(76.0f);
-		Tile->SetHeightOverride(100.0f);
-		UOverlay* Content = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass());
+		// Card picture (104 x 146, like the AI glasses panel) with its count centred underneath.
+		UVerticalBox* Tile = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+		USizeBox* CardBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+		CardBox->SetWidthOverride(104.0f);
+		CardBox->SetHeightOverride(146.0f);
 		UImage* Face = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass());
 		if (UTexture2D* Texture = TextureFor(Resource)) Face->SetBrushFromTexture(Texture);
-		Content->AddChildToOverlay(Face);
-		UTextBlock* Count = MakeLabel(WidgetTree, 18, GoldColor);
-		Count->SetText(FText::FromString(FString::Printf(TEXT("×%d"), Counts.FindRef(Resource))));
-		if (UOverlaySlot* CountSlot = Content->AddChildToOverlay(Count))
-		{
-			CountSlot->SetHorizontalAlignment(HAlign_Right);
-			CountSlot->SetVerticalAlignment(VAlign_Bottom);
-		}
-		Tile->SetContent(Content);
-		if (UWrapBoxSlot* TileSlot = Row->AddChildToWrapBox(Tile)) TileSlot->SetPadding(FMargin(5.0f, 3.0f));
+		CardBox->SetContent(Face);
+		Tile->AddChildToVerticalBox(CardBox);
+		UTextBlock* Count = MakeLabel(WidgetTree, 27, InkColor);
+		Count->SetShadowColorAndOpacity(FLinearColor::Transparent);
+		Count->SetShadowOffset(FVector2D::ZeroVector);
+		Count->SetJustification(ETextJustify::Center);
+		Count->SetText(FText::FromString(FString::Printf(TEXT("x%d"), Counts.FindRef(Resource))));
+		if (UVerticalBoxSlot* CountSlot = Tile->AddChildToVerticalBox(Count)) { CountSlot->SetHorizontalAlignment(HAlign_Center); CountSlot->SetPadding(FMargin(0.0f, 2.0f, 0.0f, 0.0f)); }
+		if (UWrapBoxSlot* TileSlot = Row->AddChildToWrapBox(Tile)) TileSlot->SetPadding(FMargin(9.0f, 2.0f));
+	}
+	if (Resources.IsEmpty())
+	{
+		// e.g. a request that pays nothing: say so instead of leaving an empty gap.
+		UTextBlock* None = MakeLabel(WidgetTree, 27, FLinearColor(FColor(0xB5, 0x6C, 0x4C)));
+		None->SetShadowColorAndOpacity(FLinearColor::Transparent);
+		None->SetText(FText::FromString(TEXT("없음")));
+		if (UWrapBoxSlot* NoneSlot = Row->AddChildToWrapBox(None)) NoneSlot->SetPadding(FMargin(0.0f, 6.0f));
 	}
 }
 

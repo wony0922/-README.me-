@@ -41,6 +41,14 @@ struct FOreDealAuctionSeat
 	UPROPERTY() TArray<uint8> PendingReturnable;
 };
 
+USTRUCT()
+struct FOreDealPlayerCardHistory
+{
+	GENERATED_BODY()
+	UPROPERTY() TObjectPtr<APlayerState> Player = nullptr;
+	UPROPERTY() TArray<int32> Counts;
+};
+
 /**
  * Server-owned coordinator for the auction trade phase. Replaces the old market window flow.
  * All cards on top of the deck (덱 위 카드) live in ONE array: BP_CardDeck.RevealedCards. The two
@@ -74,6 +82,8 @@ public:
 	/** Indices into the deck-top array that are being traded right now (highlighted). */
 	const TArray<int32>& GetLotIndices() const { return LotIndices; }
 	const TArray<FOreDealAuctionSeat>& GetSeats() const { return Seats; }
+	void RecordPlayedCard(APlayerState* Player, int32 Resource);
+	void GetPlayedCardCounts(const APlayerState* Player, TArray<int32>& OutCounts) const;
 	int32 GetRevision() const { return Revision; }
 	const FOreDealAuctionSeat* FindSeat(const APlayerState* Player) const;
 	/** Players (other than the turn player) who confirmed a non-empty offer, in seat order. */
@@ -92,6 +102,9 @@ public:
 	void TriggerGameEnd();
 
 	int32 GetRemainingDeckCount() const { return RemainingDeckCount; }
+	/** Cards left in the draw deck / in the discard pile, per resource (0..7). Public: shown by the AI glasses. */
+	const TArray<int32>& GetDeckCountsByType() const { return DeckCountsByType; }
+	const TArray<int32>& GetDiscardCountsByType() const { return DiscardCountsByType; }
 	int32 GetDeckDepletionCount() const { return DeckDepletionCount; }
 	int32 GetMaxDeckDepletions() const { return MaxDeckDepletions; }
 	UOreDealCardInfoAsset* GetCardInfoAsset() const { return CardInfoAsset; }
@@ -111,9 +124,14 @@ private:
 	UPROPERTY(Replicated) TObjectPtr<APlayerState> FocusedPartner = nullptr;
 	UPROPERTY(Replicated) TArray<int32> LotIndices;
 	UPROPERTY(Replicated) TArray<FOreDealAuctionSeat> Seats;
+	UPROPERTY(Replicated) TArray<FOreDealPlayerCardHistory> PlayedCardHistory;
 	UPROPERTY(Replicated) int32 Revision = 0;
 	UPROPERTY(Replicated) int32 RemainingDeckCount = 0;
 	UPROPERTY(Replicated) int32 DeckDepletionCount = 0;
+	UPROPERTY(Replicated) TArray<int32> DeckCountsByType;
+	UPROPERTY(Replicated) TArray<int32> DiscardCountsByType;
+	float PublicCountsElapsed = 0.0f;
+	void UpdatePublicCardCounts();
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "OreDeal|Deck", meta = (AllowPrivateAccess = "true"))
 	int32 MaxDeckDepletions = 3;
 

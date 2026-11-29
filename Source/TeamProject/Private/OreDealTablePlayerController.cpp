@@ -1,6 +1,7 @@
 #include "OreDealTablePlayerController.h"
 
 #include "Components/TextRenderComponent.h"
+#include "Components/ExponentialHeightFogComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
 #include "NiagaraComponent.h"
@@ -18,6 +19,7 @@
 #include "Components/PrimitiveComponent.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Materials/MaterialInterface.h"
@@ -45,11 +47,13 @@
 #include "OreDealStoreComponent.h"
 #include "OreDealStoreWidget.h"
 #include "OreDealInventoryWidget.h"
+#include "OreDealDeckInfoWidget.h"
 #include "OreDealTurnBridge.h"
 #include "OreDealCardInfo.h"
 #include "OreDealWagonStateComponent.h"
 #include "OreDealThrowableBottle.h"
 #include "Blueprint/UserWidget.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Components/LightComponent.h"
 #include "Engine/SpotLight.h"
 #include "EngineUtils.h"
@@ -153,6 +157,18 @@ AOreDealTablePlayerController::AOreDealTablePlayerController()
 	StoreComponent = CreateDefaultSubobject<UOreDealStoreComponent>(TEXT("OreDealStore"));
 }
 
+namespace
+{
+	/** The client sometimes ran both the BeginPlay and the late PlayerTick creation path, leaving two
+	 *  stacked chat/HUD widgets (only one of which received messages). Reuse an existing one. */
+	UOreDealInteractionWidget* FindOrCreateInteractionWidget(APlayerController* Owner)
+	{
+		for (TObjectIterator<UOreDealInteractionWidget> It; It; ++It)
+			if (It->GetOwningPlayer() == Owner && It->GetWorld() == Owner->GetWorld() && IsValid(*It)) return *It;
+		return CreateWidget<UOreDealInteractionWidget>(Owner, UOreDealInteractionWidget::StaticClass());
+	}
+}
+
 void AOreDealTablePlayerController::BeginPlay()
 {
 	Super::BeginPlay();
@@ -168,7 +184,14 @@ void AOreDealTablePlayerController::BeginPlay()
 		{
 			FActorSpawnParameters SpawnInfo;
 			SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			GetWorld()->SpawnActor<AOreDealAuctionBroker>(AOreDealAuctionBroker::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnInfo);
+			if (AOreDealAuctionBroker* NewBroker = GetWorld()->SpawnActor<AOreDealAuctionBroker>(AOreDealAuctionBroker::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, SpawnInfo))
+			{
+				// The broker is spawned from the native class, so its CardInfoAsset was never set and the
+				// deck/sale rules fell back to hard-coded numbers. Use the project's 8-resource data asset.
+				if (FObjectPropertyBase* AssetProperty = FindFProperty<FObjectPropertyBase>(AOreDealAuctionBroker::StaticClass(), TEXT("CardInfoAsset")))
+					if (!AssetProperty->GetObjectPropertyValue_InContainer(NewBroker))
+						AssetProperty->SetObjectPropertyValue_InContainer(NewBroker, LoadObject<UOreDealCardInfoAsset>(nullptr, TEXT("/Game/MaterialTraders/Data/DA_CardInfo.DA_CardInfo")));
+			}
 		}
 	}
 	if (IsLocalController())
@@ -193,7 +216,7 @@ void AOreDealTablePlayerController::BeginPlay()
 		SetBlueprintInt(TEXT("FocusIndex"), KeyboardFocusIndex);
 		SetBlueprintInt(TEXT("SelectedReveal"), INDEX_NONE);
 		bHasKeyboardFocusSnapshot = true;
-		InteractionWidget = CreateWidget<UOreDealInteractionWidget>(this, UOreDealInteractionWidget::StaticClass());
+		InteractionWidget = FindOrCreateInteractionWidget(this);
 		if (InteractionWidget) InteractionWidget->AddToViewport(32000);
 		HandViewWidget = CreateWidget<UOreDealHandViewWidget>(this, UOreDealHandViewWidget::StaticClass());
 		if (HandViewWidget) HandViewWidget->AddToViewport(31000);
@@ -209,7 +232,11 @@ void AOreDealTablePlayerController::NormalizeStoreCatalog()
 	{
 		Item.Currency = EOreDealStoreCurrency::Gold;
 		Item.GrantProperty = NAME_None;
-		if (Item.Id == TEXT("AIglasses")) Item.Grant = EOreDealStoreGrant::AIGlasses;
+		if (Item.Id == TEXT("AIglasses"))
+		{
+			Item.Grant = EOreDealStoreGrant::AIGlasses;
+			Item.Description = FText::FromString(TEXT("Tab 키로 덱에 남은 카드와 버려진(판매된) 카드를 종류별로 한눈에 봅니다."));
+		}
 		else if (Item.Id == TEXT("wood")) { Item.Cost = 1; Item.Amount = 1; Item.Grant = EOreDealStoreGrant::PlayerStateInt; Item.GrantProperty = TEXT("Wood"); }
 		else if (Item.Id == TEXT("WagonSlotUpgrade")) { Item.Cost = 5; Item.Amount = 1; Item.Grant = EOreDealStoreGrant::WagonSlotUpgrade; Item.GrantProperty = TEXT("WagonSlotUpgrade"); }
 		else if (Item.Id == TEXT("axe")) { Item.Name = TEXT("도끼"); Item.Cost = 3; Item.Amount = 1; Item.Grant = EOreDealStoreGrant::WoodAxe; Item.Description = FText::FromString(TEXT("카드를 뽑을 때 나무를 2개 얻습니다.")); }
@@ -268,6 +295,43 @@ void AOreDealTablePlayerController::PlayerTick(float DeltaTime)
 		return;
 	}
 
+	// BP_SeatedPlayer.ServerStartDraw still rolls RandomIntegerInRange(0, 4) for every draw, from the
+	// old 5-resource set, so the opening deal never produced Gold/Diamond/Adamantium and never used
+	// the deck. Replace each new draw's types with real deck cards before the animation adds them to
+	// the hand (~1.6 s later). Supply draws (phase 4) are already rewritten below.
+	if (HasAuthority())
+		if (APawn* DrawPawn = GetPawn())
+		{
+			static TMap<TWeakObjectPtr<APawn>, int32> LastDrawSeqs;
+			const FIntProperty* SeqProp = FindFProperty<FIntProperty>(DrawPawn->GetClass(), TEXT("DrawSeq"));
+			const FArrayProperty* TypesProp = FindFProperty<FArrayProperty>(DrawPawn->GetClass(), TEXT("DrawTypes"));
+			const FIntProperty* TypesInner = TypesProp ? CastField<FIntProperty>(TypesProp->Inner) : nullptr;
+			if (SeqProp && TypesInner)
+			{
+				const int32 Seq = SeqProp->GetPropertyValue_InContainer(DrawPawn);
+				int32* LastSeq = LastDrawSeqs.Find(DrawPawn);
+				if (!LastSeq) LastDrawSeqs.Add(DrawPawn, Seq); // first sight: only remember
+				else if (*LastSeq != Seq)
+				{
+					*LastSeq = Seq;
+					// Supply draws are rewritten from SupplyDrawPendingCards instead; only remember their sequence.
+					if (AOreDealAuctionBroker* DeckBroker = bSupplyDrawRequested ? nullptr : AOreDealAuctionBroker::Find(this))
+					{
+						FScriptArrayHelper Types(TypesProp, TypesProp->ContainerPtrToValuePtr<void>(DrawPawn));
+						for (int32 I = 0; I < Types.Num(); ++I)
+						{
+							const int32 Card = DeckBroker->DrawCard();
+							if (Card != INDEX_NONE) TypesInner->SetPropertyValue(Types.GetRawPtr(I), Card);
+						}
+						if (Types.Num() > 0)
+							if (FIntProperty* SingleType = FindFProperty<FIntProperty>(DrawPawn->GetClass(), TEXT("DrawType")))
+								SingleType->SetPropertyValue_InContainer(DrawPawn, TypesInner->GetPropertyValue(Types.GetRawPtr(0)));
+						DrawPawn->ForceNetUpdate();
+					}
+				}
+			}
+		}
+
 	// If server has pending supply draw cards and the pawn received new cards, overwrite with central deck cards
 	if (HasAuthority() && bSupplyDrawRequested && !SupplyDrawPendingCards.IsEmpty())
 	{
@@ -305,7 +369,7 @@ void AOreDealTablePlayerController::PlayerTick(float DeltaTime)
 	// interaction HUD permanently missing.
 	if (IsLocalController() && !InteractionWidget)
 	{
-		InteractionWidget = CreateWidget<UOreDealInteractionWidget>(this, UOreDealInteractionWidget::StaticClass());
+		InteractionWidget = FindOrCreateInteractionWidget(this);
 		if (InteractionWidget) InteractionWidget->AddToViewport(32000);
 	}
 	if (IsLocalController() && !HandViewWidget)
@@ -379,6 +443,8 @@ void AOreDealTablePlayerController::PlayerTick(float DeltaTime)
 		if (TurnUIRefreshElapsed >= 0.2f)
 		{
 			TurnUIRefreshElapsed = 0.0f;
+			InteractionWidget->SetAIGlassesHintVisible(bHasAIGlasses && IsStoreGameStarted());
+			if (!bHasAIGlasses && DeckInfoWidget && DeckInfoWidget->IsOpen()) DeckInfoWidget->SetOpen(false);
 			if (!CachedCardDeck.IsValid()) CachedCardDeck = FindCardDeck(GetWorld());
 			int32 Phase = INDEX_NONE;
 			const bool bLocalPlayerDrawPhase = IsPlayersTurn(CachedCardDeck.Get(), PlayerState, Phase) && Phase == 3;
@@ -497,22 +563,23 @@ bool AOreDealTablePlayerController::GrantStoreWagonSlotUpgrade()
 {
 	if (!HasAuthority() || !CanGrantStoreItem(TEXT("WagonSlotUpgrade"), 1)) return false;
 	BP_GrantStoreWagonSlotUpgrade();
-	if (GetWagonSlotCount() != 3)
-	{
-		AActor* Board = GetPlayerBoard();
-		const FArrayProperty* TypesProp = Board ? FindFProperty<FArrayProperty>(Board->GetClass(), TEXT("wagonTypes")) : nullptr;
-		const FArrayProperty* CountsProp = Board ? FindFProperty<FArrayProperty>(Board->GetClass(), TEXT("wagonCounts")) : nullptr;
-		const FIntProperty* TypesInner = TypesProp ? CastField<FIntProperty>(TypesProp->Inner) : nullptr;
-		const FIntProperty* CountsInner = CountsProp ? CastField<FIntProperty>(CountsProp->Inner) : nullptr;
-		if (!Board || !TypesProp || !CountsProp || !TypesInner || !CountsInner) return false;
-		FScriptArrayHelper Types(TypesProp, TypesProp->ContainerPtrToValuePtr<void>(Board));
-		FScriptArrayHelper Counts(CountsProp, CountsProp->ContainerPtrToValuePtr<void>(Board));
-		Types.AddValue(); Counts.AddValue();
-		TypesInner->SetPropertyValue(Types.GetRawPtr(2), INDEX_NONE);
-		CountsInner->SetPropertyValue(Counts.GetRawPtr(2), 0);
-		Board->ForceNetUpdate();
-		UOreDealWagonStateComponent::FindOrAdd(Board, 3);
-	}
+	AActor* Board = GetPlayerBoard();
+	const FArrayProperty* TypesProp = Board ? FindFProperty<FArrayProperty>(Board->GetClass(), TEXT("wagonTypes")) : nullptr;
+	const FArrayProperty* CountsProp = Board ? FindFProperty<FArrayProperty>(Board->GetClass(), TEXT("wagonCounts")) : nullptr;
+	const FIntProperty* TypesInner = TypesProp ? CastField<FIntProperty>(TypesProp->Inner) : nullptr;
+	const FIntProperty* CountsInner = CountsProp ? CastField<FIntProperty>(CountsProp->Inner) : nullptr;
+	if (!Board || !TypesProp || !CountsProp || !TypesInner || !CountsInner) return false;
+	FScriptArrayHelper Types(TypesProp, TypesProp->ContainerPtrToValuePtr<void>(Board));
+	FScriptArrayHelper Counts(CountsProp, CountsProp->ContainerPtrToValuePtr<void>(Board));
+	while (Types.Num() < 3) Types.AddValue();
+	while (Counts.Num() < 3) Counts.AddValue();
+	if (Types.Num() != 3 || Counts.Num() != 3) return false;
+	TypesInner->SetPropertyValue(Types.GetRawPtr(2), INDEX_NONE);
+	CountsInner->SetPropertyValue(Counts.GetRawPtr(2), 0);
+	UOreDealWagonStateComponent::FindOrAdd(Board, 3);
+	Board->ForceNetUpdate();
+	// RepNotify runs on remote clients; refresh immediately on the authority too.
+	if (UFunction* UpdateVisual = Board->FindFunction(TEXT("UpdateVisual"))) Board->ProcessEvent(UpdateVisual, nullptr);
 	return GetWagonSlotCount() == 3;
 }
 
@@ -520,32 +587,16 @@ void AOreDealTablePlayerController::GetLifetimeReplicatedProps(TArray<FLifetimeP
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AOreDealTablePlayerController, bHasWoodAxe);
+	DOREPLIFETIME(AOreDealTablePlayerController, bHasAIGlasses);
 }
 
 bool AOreDealTablePlayerController::ApplyAIGlasses(APlayerState* PurchasingPlayer)
 {
-	if (!HasAuthority() || PurchasingPlayer != PlayerState || !GetWorld() || !GetWorld()->GetGameState()) return false;
-	const UOreDealCardInfoAsset* CardInfo = FindCardInfoAsset(this);
-	for (APlayerState* Other : GetWorld()->GetGameState()->PlayerArray)
-	{
-		if (!Other || Other == PurchasingPlayer || !Other->GetPawn()) continue;
-		const FArrayProperty* HandProp = FindFProperty<FArrayProperty>(Other->GetPawn()->GetClass(), TEXT("HandCards"));
-		const FIntProperty* HandInner = HandProp ? CastField<FIntProperty>(HandProp->Inner) : nullptr;
-		if (!HandProp || !HandInner) continue;
-		FScriptArrayHelper Hand(HandProp, HandProp->ContainerPtrToValuePtr<void>(Other->GetPawn()));
-		TMap<int32, int32> Counts;
-		for (int32 I = 0; I < Hand.Num(); ++I) ++Counts.FindOrAdd(HandInner->GetPropertyValue(Hand.GetRawPtr(I)));
-		FString Summary;
-		for (int32 Resource = 0; Resource < 8; ++Resource)
-		{
-			const int32 Count = Counts.FindRef(Resource);
-			if (Count <= 0) continue;
-			const FString Name = CardInfo && CardInfo->CardInfos.IsValidIndex(Resource) ? CardInfo->CardInfos[Resource].DisplayName.ToString() : FString(ControllerResourceNames[Resource]);
-			if (!Summary.IsEmpty()) Summary += TEXT(", ");
-			Summary += FString::Printf(TEXT("%s %d장"), *Name, Count);
-		}
-		ClientReceiveChat(TEXT("AI 안경"), FString::Printf(TEXT("%s의 패: %s"), *Other->GetPlayerName(), Summary.IsEmpty() ? TEXT("없음") : *Summary));
-	}
+	if (!HasAuthority() || PurchasingPlayer != PlayerState) return false;
+	// The glasses reveal the public card flow (draw deck / discard pile) in the Tab panel
+	// (UOreDealDeckInfoWidget) instead of listing opponents' hands in the chat.
+	bHasAIGlasses = true;
+	ForceNetUpdate();
 	return true;
 }
 
@@ -567,27 +618,32 @@ bool AOreDealTablePlayerController::ApplySpawnBottles(APlayerState* PurchasingPl
 		UE_LOG(LogTemp, Warning, TEXT("Ore Deal: bottle purchase failed because this player has no board or pawn: %s"), *GetNameSafe(PlayerState));
 		return false;
 	}
+	// Bottles stand on the table just left of the wagon slots (player's view). The board's local
+	// +Y axis points to the player's left (WagonPivot0 = left slot), so step outward along it and
+	// line the three bottles up front-to-back. The old offset (88 cm sideways) put them past the
+	// table edge, so they fell to the floor and the purchase looked like it did nothing.
+	FVector BoardLeft = -SpawnAnchor->GetActorRightVector();
+	FVector BoardForward = SpawnAnchor->GetActorForwardVector();
 	FVector SlotLocation = SpawnAnchor->GetActorLocation();
+	float LeftEdge = 0.0f;
 	if (Board)
+	{
+		BoardLeft = Board->GetActorRightVector();
+		BoardForward = Board->GetActorForwardVector();
 		for (UActorComponent* Component : Board->GetComponents())
-			if (Component && Component->GetFName() == TEXT("WagonPivot0"))
-				if (USceneComponent* Pivot = Cast<USceneComponent>(Component))
-				{
-					SlotLocation = Pivot->GetComponentLocation();
-					break;
-				}
-	if (!Board)
-		if (const APawn* Pawn = Cast<APawn>(SpawnAnchor))
-			if (const UCapsuleComponent* Capsule = Pawn->FindComponentByClass<UCapsuleComponent>())
-				SlotLocation.Z -= Capsule->GetScaledCapsuleHalfHeight() - 25.0f;
-	const FVector RightVector = SpawnAnchor->GetActorRightVector();
-	const FVector LeftOfFirstWagon = -RightVector;
+			if (const USceneComponent* Pivot = Cast<USceneComponent>(Component))
+				if (Pivot->GetName().StartsWith(TEXT("WagonPivot")))
+					LeftEdge = FMath::Max(LeftEdge, static_cast<float>(FVector::DotProduct(Pivot->GetComponentLocation() - SlotLocation, BoardLeft)));
+	}
+	else if (const APawn* SpawnPawn = Cast<APawn>(SpawnAnchor))
+		if (const UCapsuleComponent* Capsule = SpawnPawn->FindComponentByClass<UCapsuleComponent>())
+			SlotLocation.Z -= Capsule->GetScaledCapsuleHalfHeight() - 25.0f;
 	int32 Spawned = 0;
 	for (int32 I = 0; I < 3; ++I)
 	{
 		FActorSpawnParameters Params;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		const FVector Location = SlotLocation + LeftOfFirstWagon * 88.0f + RightVector * ((I - 1) * 27.0f) + FVector(0.0f, 0.0f, 35.0f);
+		const FVector Location = SlotLocation + BoardLeft * (LeftEdge + 40.0f) + BoardForward * ((I - 1) * 11.0f - 6.0f) + FVector(0.0f, 0.0f, 8.6f); // bottle origin is its centre (17 cm tall)
 		AOreDealThrowableBottle* Bottle = GetWorld()->SpawnActor<AOreDealThrowableBottle>(Location, FRotator::ZeroRotator, Params);
 		if (!Bottle) continue;
 		Bottle->SetOwner(this);
@@ -608,7 +664,12 @@ bool AOreDealTablePlayerController::ApplyChaosCard(APlayerState* PurchasingPlaye
 {
 	if (!HasAuthority() || PurchasingPlayer != PlayerState) return false;
 	AOreDealAuctionBroker* Broker = AOreDealAuctionBroker::Find(this);
-	return Broker && Broker->ShuffleAllCardsAcrossPlayers();
+	if (!Broker || !Broker->ShuffleAllCardsAcrossPlayers()) return false;
+	// Everyone sees the chaos card flash up in front of them.
+	if (UWorld* World = GetWorld())
+		for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+			if (AOreDealTablePlayerController* Viewer = Cast<AOreDealTablePlayerController>(It->Get())) Viewer->ClientShowItemSplash(TEXT("ChaosCard"));
+	return true;
 }
 
 void AOreDealTablePlayerController::ServerPickupBottle_Implementation(AActor* Bottle)
@@ -620,7 +681,7 @@ void AOreDealTablePlayerController::ServerPickupBottle_Implementation(AActor* Bo
 	if (!Throwable) return;
 	Throwable->SetHeld(true);
 	Bottle->AttachToActor(ControlledPawn, FAttachmentTransformRules::KeepWorldTransform);
-	Bottle->SetActorRelativeLocation(FVector(35.0f, 0.0f, 55.0f));
+	Bottle->SetActorRelativeLocation(FVector(48.0f, 16.0f, 104.0f)); // in front of the camera, lower right (was under the table top)
 	HeldBottle = Bottle;
 	ClientSetHoldingBottle(true);
 }
@@ -634,7 +695,9 @@ void AOreDealTablePlayerController::ServerThrowBottle_Implementation()
 	if (AOreDealThrowableBottle* Throwable = Cast<AOreDealThrowableBottle>(Bottle))
 	{
 		Throwable->SetHeld(false);
-		if (APawn* ControlledPawn = GetPawn()) Throwable->GetBottleMesh()->AddImpulse(ControlledPawn->GetActorForwardVector() * 1700.0f + FVector(0.0f, 0.0f, 350.0f), NAME_None, true);
+		Throwable->SetThrown(true);
+		if (APawn* ControlledPawn = GetPawn()) Throwable->GetBottleMesh()->IgnoreActorWhenMoving(ControlledPawn, true);
+		if (APawn* ControlledPawn = GetPawn()) Throwable->GetBottleMesh()->AddImpulse(GetControlRotation().Vector() * 900.0f + FVector(0.0f, 0.0f, 250.0f), NAME_None, true); // where the player looks
 	}
 	ClientSetHoldingBottle(false);
 	if (UWorld* World = GetWorld())
@@ -760,14 +823,18 @@ bool AOreDealTablePlayerController::InputKey(const FInputKeyEventArgs& Params)
 	if (IsLocalController() && StoreComponent && (!InteractionWidget || !InteractionWidget->IsChatExpanded()) &&
 		StoreComponent->HandleInputKey(Params.Key, Params.Event))
 		return true;
+	// Tab: AI glasses panel (only once owned; otherwise Tab passes through).
+	if (IsLocalController() && Params.Key == EKeys::Tab && bHasAIGlasses && (!InteractionWidget || !InteractionWidget->IsChatExpanded()) &&
+		(!StoreComponent || !StoreComponent->IsStoreOpen()))
+	{
+		if (Params.Event == IE_Pressed) ToggleDeckInfo();
+		return true;
+	}
 	// A modal store owns mouse input. Let Slate process clicks on its tabs and entries
 	// instead of treating them as clicks on the merchant, deck, or other world actors.
 	if (IsLocalController() && StoreComponent && StoreComponent->IsStoreOpen() && Params.Key.IsMouseButton())
 		return true;
-	if (IsLocalController() && AuctionComponent &&
-		(!InteractionWidget || (!InteractionWidget->IsChatExpanded() && !InteractionWidget->IsSalesOpen())) &&
-		AuctionComponent->HandleInputKey(Params.Key, Params.Event))
-		return true;
+	// A held bottle owns Space (throw) and right click (drink) before the trade stage sees them.
 	if (IsLocalController() && bHoldingBottleLocal && Params.Event == IE_Pressed && Params.Key == EKeys::SpaceBar)
 	{
 		ServerThrowBottle();
@@ -778,6 +845,10 @@ bool AOreDealTablePlayerController::InputKey(const FInputKeyEventArgs& Params)
 		ServerDrinkBottle();
 		return true;
 	}
+	if (IsLocalController() && AuctionComponent &&
+		(!InteractionWidget || (!InteractionWidget->IsChatExpanded() && !InteractionWidget->IsSalesOpen())) &&
+		AuctionComponent->HandleInputKey(Params.Key, Params.Event))
+		return true;
 	if (IsLocalController() && (Params.Key == EKeys::A || Params.Key == EKeys::D) &&
 		(!InteractionWidget || (!InteractionWidget->IsChatExpanded() && !InteractionWidget->IsSalesOpen() && !InteractionWidget->IsHandRackOpen())))
 	{
@@ -789,7 +860,7 @@ bool AOreDealTablePlayerController::InputKey(const FInputKeyEventArgs& Params)
 			SetWagonFocus(FMath::Clamp(GetWagonFocus() + (Params.Key == EKeys::D ? 1 : -1), 0, GetWagonSlotCount() - 1));
 		return true;
 	}
-	if (IsLocalController() && Params.Event == IE_Pressed && Params.Key == EKeys::SpaceBar &&
+	if (IsLocalController() && IsStoreGameStarted() && Params.Event == IE_Pressed && Params.Key == EKeys::SpaceBar &&
 		(!InteractionWidget || (!InteractionWidget->IsChatExpanded() && !InteractionWidget->IsSalesOpen() && !InteractionWidget->IsHandRackOpen() && !InteractionWidget->IsMarketOpen())) &&
 		(!StoreComponent || !StoreComponent->IsStoreOpen()))
 	{
@@ -1418,6 +1489,7 @@ void AOreDealTablePlayerController::ServerPlantHandCard_Implementation(int32 Des
 	{
 		return;
 	}
+	if (AOreDealAuctionBroker* Broker = AOreDealAuctionBroker::Find(this)) Broker->RecordPlayedCard(PS, Resource);
 
 	HandHelper.RemoveValues(0, 1);
 	if (FIntProperty* CountProp = FindFProperty<FIntProperty>(PlayerPawn->GetClass(), TEXT("HandCount")))
@@ -1515,8 +1587,25 @@ void AOreDealTablePlayerController::ServerCompleteTurnStage_Implementation()
 	{
 		// Only the explicit E confirmation after mandatory placement reveals the two
 		// shared cards. The placement function no longer reveals them as a side effect.
-		if (UFunction* RevealTwo = Deck->FindFunction(TEXT("RevealTwo"))) Deck->ProcessEvent(RevealTwo, nullptr);
-		if (UFunction* RevealIfEmpty = Deck->FindFunction(TEXT("RevealIfEmpty"))) Deck->ProcessEvent(RevealIfEmpty, nullptr);
+		// BP_CardDeck.RevealTwo rolls RandomIntegerInRange(0, 4) (old 5-resource set), so Gold/Diamond/
+		// Adamantium never reached the centre and the real deck was never used. Draw from the deck.
+		TArray<int32> Revealed;
+		if (AOreDealAuctionBroker* DeckBroker = AOreDealAuctionBroker::Find(this))
+			for (int32 I = 0; I < 2; ++I)
+			{
+				const int32 Card = DeckBroker->DrawCard();
+				if (Card != INDEX_NONE) Revealed.Add(Card);
+			}
+		if (Revealed.Num() == 2 && AOreDealAuctionBroker::WriteIntArray(Deck, TEXT("RevealedCards"), Revealed))
+		{
+			if (UFunction* OnRepRevealed = Deck->FindFunction(TEXT("OnRep_RevealedCards"))) Deck->ProcessEvent(OnRepRevealed, nullptr);
+			else if (UFunction* UpdateDeckVisual = Deck->FindFunction(TEXT("UpdateVisual"))) Deck->ProcessEvent(UpdateDeckVisual, nullptr);
+		}
+		else
+		{
+			if (UFunction* RevealTwo = Deck->FindFunction(TEXT("RevealTwo"))) Deck->ProcessEvent(RevealTwo, nullptr);
+			if (UFunction* RevealIfEmpty = Deck->FindFunction(TEXT("RevealIfEmpty"))) Deck->ProcessEvent(RevealIfEmpty, nullptr);
+		}
 		Deck->ForceNetUpdate();
 	}
 	else if (Phase == 2 && NewPhase == 3)
@@ -1591,6 +1680,30 @@ void AOreDealTablePlayerController::ClientPlayProtectedCardFeedback_Implementati
 	ProtectedFeedbackElapsed = 0.5f;
 }
 
+void AOreDealTablePlayerController::ToggleDeckInfo()
+{
+	if (!IsLocalController() || !bHasAIGlasses) return;
+	if (!DeckInfoWidget)
+	{
+		DeckInfoWidget = CreateWidget<UOreDealDeckInfoWidget>(this, UOreDealDeckInfoWidget::StaticClass());
+		if (DeckInfoWidget) DeckInfoWidget->AddToViewport(33800);
+	}
+	if (DeckInfoWidget) DeckInfoWidget->SetOpen(!DeckInfoWidget->IsOpen());
+}
+
+void AOreDealTablePlayerController::ClientShowItemSplash_Implementation(FName ItemId)
+{
+	if (!InteractionWidget) return;
+	UTexture2D* Texture = nullptr;
+	if (ItemId == TEXT("ChaosCard")) Texture = LoadObject<UTexture2D>(nullptr, TEXT("/Game/MaterialTraders/UI/Store/T_Icon_Chaos.T_Icon_Chaos"));
+	if (!Texture)
+		if (const FOreDealStoreItem* Item = FindStoreItem(ItemId)) Texture = Item->Icon.LoadSynchronous();
+	// The buyer is usually still in the store window, which sits above the HUD; close it so the
+	// splash is seen by everyone, the buyer included.
+	if (Texture && StoreComponent && StoreComponent->IsStoreOpen()) StoreComponent->ToggleStore();
+	InteractionWidget->ShowItemSplash(Texture);
+}
+
 void AOreDealTablePlayerController::ClientShowSaleToast_Implementation(const FString& Resource, int32 Count)
 {
 	if (InteractionWidget) InteractionWidget->ShowSaleToast(Resource, Count);
@@ -1624,12 +1737,18 @@ bool AOreDealTablePlayerController::TraceCenterPointer(FHitResult& OutHit) const
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(OreDealCenterPointer), false);
 	QueryParams.AddIgnoredActor(GetPawn());
 	const FVector RayEnd = RayOrigin + RayDirection.GetSafeNormal() * 10000.0f;
-	// The draw deck and merchants are the world objects the centre pointer interacts with.
+	// A completed trade requester is clickable by the active player. Keep every other pawn out
+	// of the center-pointer candidates so ordinary movement/selection remains unchanged.
 	AActor* Deck = FindCardDeck(World);
-	const auto IsInteractive = [Deck](AActor* Actor)
+	TArray<APlayerState*> ClickableRequesters;
+	if (AOreDealAuctionBroker* Broker = AOreDealAuctionBroker::Find(World))
+		if (Broker->GetStage() == EOreDealAuctionStage::PickReveal && Broker->GetActivePlayer() == PlayerState)
+			Broker->GetOfferers(ClickableRequesters);
+	const auto IsInteractive = [Deck, &ClickableRequesters](AActor* Actor)
 	{
 		if (!IsValid(Actor)) return false;
 		if (Actor->ActorHasTag(TEXT("OreDealMerchant")) || Actor->ActorHasTag(TEXT("OreDealBottle"))) return true;
+		if (const APawn* Pawn = Cast<APawn>(Actor)) return ClickableRequesters.Contains(Pawn->GetPlayerState());
 		if (const AStaticMeshActor* MeshActor = Cast<AStaticMeshActor>(Actor))
 			if (const UStaticMesh* Mesh = MeshActor->GetStaticMeshComponent()->GetStaticMesh())
 				if (Mesh->GetFName() == TEXT("Table_Bell")) return true;
@@ -1644,6 +1763,8 @@ bool AOreDealTablePlayerController::TraceCenterPointer(FHitResult& OutHit) const
 	TArray<AActor*> Bottles;
 	UGameplayStatics::GetAllActorsWithTag(World, TEXT("OreDealBottle"), Bottles);
 	Candidates.Append(Bottles);
+	for (APlayerState* Requester : ClickableRequesters)
+		if (Requester && Requester->GetPawn()) Candidates.AddUnique(Requester->GetPawn());
 	TArray<AActor*> MeshActors;
 	UGameplayStatics::GetAllActorsOfClass(World, AStaticMeshActor::StaticClass(), MeshActors);
 	for (AActor* MeshActor : MeshActors)
@@ -1727,6 +1848,13 @@ void AOreDealTablePlayerController::RefreshBlueprintGlow()
 
 void AOreDealTablePlayerController::ApplyPointerFocus(int32 FocusIndex)
 {
+	if (FocusIndex == INDEX_NONE)
+	{
+		// Looking away from the wagons must not clear the A/D wagon choice: that hid the slot glow
+		// and sent the next plant to wagon 1 whenever the mouse moved.
+		PointerFocusIndex = INDEX_NONE;
+		return;
+	}
 	if (PointerFocusIndex == FocusIndex)
 	{
 		return;
@@ -1802,6 +1930,85 @@ void AOreDealTablePlayerController::EnsureSeatMerchantBells()
 	}
 }
 
+namespace
+{
+	/**
+	 * BP_CardBoard's artwork shows two wagons. After the 마차 슬롯 증가 purchase the board's wagon
+	 * arrays grow to three, but WagonPivot2 sat between the two painted wagons and an empty slot
+	 * draws nothing, so the purchase looked like it did nothing. Every machine (the arrays replicate)
+	 * adds a one-wagon panel on the player's right of the board and moves slot 3 onto it.
+	 */
+	void EnsureThirdWagonPanel(AActor* Board)
+	{
+		const FArrayProperty* TypesProp = Board ? FindFProperty<FArrayProperty>(Board->GetClass(), TEXT("wagonTypes")) : nullptr;
+		if (!TypesProp || FScriptArrayHelper(TypesProp, TypesProp->ContainerPtrToValuePtr<void>(Board)).Num() < 3) return;
+		UStaticMeshComponent* Base = nullptr;
+		UStaticMeshComponent* Felt = nullptr;
+		USceneComponent* Pivots[3] = { nullptr, nullptr, nullptr };
+		for (UActorComponent* Component : Board->GetComponents())
+		{
+			if (!Component) continue;
+			const FName Name = Component->GetFName();
+			if (Name == TEXT("OreDealThirdWagonFelt")) return; // already built
+			if (Name == TEXT("BoardBase")) Base = Cast<UStaticMeshComponent>(Component);
+			else if (Name == TEXT("BoardFelt")) Felt = Cast<UStaticMeshComponent>(Component);
+			else if (Name == TEXT("WagonPivot0")) Pivots[0] = Cast<USceneComponent>(Component);
+			else if (Name == TEXT("WagonPivot1")) Pivots[1] = Cast<USceneComponent>(Component);
+			else if (Name == TEXT("WagonPivot2")) Pivots[2] = Cast<USceneComponent>(Component);
+		}
+		if (!Base || !Felt || !Pivots[0] || !Pivots[1] || !Pivots[2]) return;
+		// Board local +Y is the player's left. The two-wagon artwork is 27.4 x 16 cm; the added
+		// one-wagon panel (right-hand wagon of the same artwork, 762 x 958 px) is 12.7 cm wide and goes
+		// on the player's right. The whole three-wagon board is then shifted so it stays centred on the
+		// board's own spot, which puts wagon 2 in the middle.
+		constexpr float PanelWidth = 12.73f;
+		const float FeltHalf = Felt->GetRelativeScale3D().X * 50.0f; // yaw -90: X runs along board Y
+		const float Shift = PanelWidth * 0.5f;
+		const float PanelCenterY = -(FeltHalf + PanelWidth * 0.5f) + Shift;
+		static TWeakObjectPtr<UMaterialInterface> SingleWagonMaterial;
+		if (!SingleWagonMaterial.IsValid())
+			SingleWagonMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/MaterialTraders/Materials/MI_Board_Image_SingleWagon.MI_Board_Image_SingleWagon"));
+
+		Base->SetRelativeLocation(Base->GetRelativeLocation() + FVector(0.0f, Shift, 0.0f));
+		Felt->SetRelativeLocation(Felt->GetRelativeLocation() + FVector(0.0f, Shift, 0.0f));
+
+		UStaticMeshComponent* ExtraBase = NewObject<UStaticMeshComponent>(Board, TEXT("OreDealThirdWagonBase"), RF_Transient);
+		ExtraBase->SetStaticMesh(Base->GetStaticMesh());
+		ExtraBase->SetMaterial(0, Base->GetMaterial(0));
+		ExtraBase->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		ExtraBase->SetupAttachment(Base->GetAttachParent());
+		ExtraBase->SetRelativeRotation(Base->GetRelativeRotation());
+		ExtraBase->SetRelativeLocation(FVector(Base->GetRelativeLocation().X, PanelCenterY, Base->GetRelativeLocation().Z));
+		const FVector BaseScale = Base->GetRelativeScale3D();
+		ExtraBase->SetRelativeScale3D(FVector(BaseScale.X, (PanelWidth + 0.6f) / 100.0f, BaseScale.Z));
+		ExtraBase->RegisterComponent();
+
+		UStaticMeshComponent* ExtraFelt = NewObject<UStaticMeshComponent>(Board, TEXT("OreDealThirdWagonFelt"), RF_Transient);
+		ExtraFelt->SetStaticMesh(Felt->GetStaticMesh());
+		ExtraFelt->SetMaterial(0, SingleWagonMaterial.IsValid() ? SingleWagonMaterial.Get() : Felt->GetMaterial(0));
+		ExtraFelt->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		ExtraFelt->SetupAttachment(Felt->GetAttachParent());
+		ExtraFelt->SetRelativeRotation(Felt->GetRelativeRotation());
+		ExtraFelt->SetRelativeLocation(FVector(Felt->GetRelativeLocation().X, PanelCenterY, Felt->GetRelativeLocation().Z));
+		const FVector FeltScale = Felt->GetRelativeScale3D();
+		ExtraFelt->SetRelativeScale3D(FVector(PanelWidth / 100.0f, FeltScale.Y, FeltScale.Z));
+		ExtraFelt->RegisterComponent();
+
+		// Each slot floats right above its painted wagon: left wagon of the artwork (px 465 of 1642),
+		// right wagon (px 1230, now the board centre) and the added panel's wagon (px 350 of 762).
+		const float SlotY[3] = {
+			FeltHalf * 2.0f * (821.0f - 465.0f) / 1642.0f + Shift,
+			0.0f,
+			PanelCenterY + 16.0f * (381.0f - 350.0f) / 958.0f };
+		for (int32 Slot = 0; Slot < 3; ++Slot)
+		{
+			const FVector Location = Pivots[Slot]->GetRelativeLocation();
+			Pivots[Slot]->SetRelativeLocation(FVector(Location.X, SlotY[Slot], Location.Z));
+		}
+		if (UFunction* UpdateVisual = Board->FindFunction(TEXT("UpdateVisual"))) Board->ProcessEvent(UpdateVisual, nullptr);
+	}
+}
+
 void AOreDealTablePlayerController::UpdateWagonStackLabels()
 {
 	UWorld* World = GetWorld();
@@ -1816,6 +2023,7 @@ void AOreDealTablePlayerController::UpdateWagonStackLabels()
 	for (AActor* Board : Boards)
 	{
 		if (!IsValid(Board)) continue;
+		EnsureThirdWagonPanel(Board);
 		const FArrayProperty* CountsProperty = FindFProperty<FArrayProperty>(Board->GetClass(), TEXT("wagonCounts"));
 		const FIntProperty* CountsInner = CountsProperty ? CastField<FIntProperty>(CountsProperty->Inner) : nullptr;
 		if (!CountsProperty || !CountsInner) continue;
@@ -1898,6 +2106,7 @@ void AOreDealTablePlayerController::ClientPlayWagonEffect_Implementation(AActor*
 	UPrimitiveComponent* WagonCard = nullptr;
 	for (UActorComponent* Comp : Board->GetComponents())
 		if (Comp && Comp->GetFName() == CardName) { WagonCard = Cast<UPrimitiveComponent>(Comp); break; }
+	const FName PivotNames[] = { TEXT("WagonPivot0"), TEXT("WagonPivot1"), TEXT("WagonPivot2") };
 	if (WagonCard)
 	{
 		const FBox CardBounds = WagonCard->Bounds.GetBox();
@@ -1905,7 +2114,6 @@ void AOreDealTablePlayerController::ClientPlayWagonEffect_Implementation(AActor*
 		SlotLocation.Z = CardBounds.Max.Z + 1.0f;
 		SlotRotation = WagonCard->GetComponentRotation();
 	}
-	const FName PivotNames[] = { TEXT("WagonPivot0"), TEXT("WagonPivot1"), TEXT("WagonPivot2") };
 	else if (WagonIndex >= 0 && WagonIndex < UE_ARRAY_COUNT(PivotNames))
 	{
 		for (UActorComponent* Comp : Board->GetComponents())
@@ -1957,6 +2165,39 @@ void AOreDealTablePlayerController::ClientPlayWagonEffect_Implementation(AActor*
 // 게임 종료 세레머니 & 카메라 연출 구현
 // ---------------------------------------------------------------------------
 
+namespace
+{
+	/**
+	 * Level cameras/lights are found by actor tag first, then by their outliner label. Their object
+	 * names are generated (CineCameraActor_UAID_...), so the old GetName() lookups never matched
+	 * "Winner_Camera" or "CineCameraActor2..4" and the ending stayed on the table view.
+	 */
+	bool CeremonyActorMatches(const AActor* Actor, const TCHAR* Name, bool bPrefix = false)
+	{
+		if (!IsValid(Actor)) return false;
+		if (Actor->ActorHasTag(Name)) return true;
+		const FString Label = Actor->GetActorNameOrLabel();
+		return bPrefix ? Label.StartsWith(Name, ESearchCase::IgnoreCase) : Label.Equals(Name, ESearchCase::IgnoreCase);
+	}
+
+	/**
+	 * The character's head (visible "Head" mesh). The whole-actor bounds also contain hidden parts
+	 * such as the draw-animation card and the request marker, which pushed the ceremony's aim point
+	 * far above the head (cameras ended up looking at the ceiling).
+	 */
+	FBox CeremonyHeadBox(const APawn* Pawn)
+	{
+		if (!Pawn) return FBox(ForceInit);
+		TArray<UPrimitiveComponent*> Primitives;
+		Pawn->GetComponents<UPrimitiveComponent>(Primitives);
+		for (const UPrimitiveComponent* Primitive : Primitives)
+			if (Primitive && Primitive->IsVisible() && Primitive->GetName().Contains(TEXT("Head")))
+				return Primitive->Bounds.GetBox();
+		const FVector Location = Pawn->GetActorLocation() + FVector(0.0f, 0.0f, 60.0f);
+		return FBox(Location - FVector(15.0f), Location + FVector(15.0f));
+	}
+}
+
 void AOreDealTablePlayerController::ClientStartGameOverCeremony_Implementation(APlayerState* InWinner)
 {
 	bInGameOverCeremony = true;
@@ -1971,6 +2212,8 @@ void AOreDealTablePlayerController::ClientStartGameOverCeremony_Implementation(A
 	WinnerState = InWinner;
 	CeremonyPlayers.Reset();
 	SpotlightIndex = 0;
+	CurrentCameraIndex = 0;
+	CurrentActiveCamera = nullptr;
 
 	UWorld* World = GetWorld();
 	if (!World) return;
@@ -1993,20 +2236,15 @@ void AOreDealTablePlayerController::ClientStartGameOverCeremony_Implementation(A
 
 	// Locate the fixed Winner_Camera and the level's spot light.
 	AActor* WinnerCamera = nullptr;
-
+	CeremonySpotlight = nullptr;
 	for (TActorIterator<AActor> It(World); It; ++It)
 	{
 		AActor* Actor = *It;
-		const FString ObjectName = Actor->GetName();
-		if (ObjectName.Contains(TEXT("Winner_Camera"), ESearchCase::IgnoreCase))
-		{
-			WinnerCamera = Actor;
-		}
+		if (!WinnerCamera && CeremonyActorMatches(Actor, TEXT("Winner_Camera"))) WinnerCamera = Actor;
 		if (ASpotLight* Light = Cast<ASpotLight>(Actor))
-		{
-			CeremonySpotlight = Light;
-		}
+			if (!CeremonySpotlight.IsValid() || CeremonyActorMatches(Light, TEXT("Winner_Spotlight"))) CeremonySpotlight = Light;
 	}
+	if (!WinnerCamera) UE_LOG(LogTemp, Warning, TEXT("Ore Deal: Winner_Camera was not found; the ending stays on the current view."));
 
 	// Center the full player line behind the bar in the Winner_Camera composition.
 	TArray<APlayerState*> AllPlayers;
@@ -2019,15 +2257,32 @@ void AOreDealTablePlayerController::ClientStartGameOverCeremony_Implementation(A
 	{
 		if (PS && PS->GetPawn()) ++ValidPawnCount;
 	}
-	const float CenterY = 96.0f;
-	const float FirstY = CenterY - FMath::Max(ValidPawnCount - 1, 0) * 40.0f;
+	// Behind the bar (x = -527) on the Winner_Camera's line of sight, centred in its view and facing
+	// the camera. The old fixed centre (y = 96) put everyone at the left edge of the shot.
+	constexpr float LineX = -527.0f;
+	constexpr float LineSpacing = 80.0f;
+	FVector LineCenter(LineX, 96.0f, 95.0f);
+	float LineYaw = 0.0f;
+	if (WinnerCamera)
+	{
+		const FVector CameraLocation = WinnerCamera->GetActorLocation();
+		const FVector CameraForward = WinnerCamera->GetActorForwardVector();
+		if (FMath::Abs(CameraForward.X) > KINDA_SMALL_NUMBER)
+		{
+			const float Along = (LineX - CameraLocation.X) / CameraForward.X;
+			LineCenter.Y = CameraLocation.Y + CameraForward.Y * Along;
+		}
+		LineYaw = (CameraLocation - LineCenter).GetSafeNormal2D().Rotation().Yaw;
+	}
+	const FVector LineRight = FRotator(0.0f, LineYaw, 0.0f).RotateVector(FVector::RightVector);
 	int32 PlayerIndex = 0;
 	for (APlayerState* PS : AllPlayers)
 	{
 		APawn* PlayerPawn = PS ? PS->GetPawn() : nullptr;
 		if (!PlayerPawn) continue;
-		const FVector LineLocation(-527.0f, FirstY + PlayerIndex * 80.0f, 95.0f);
-		PlayerPawn->SetActorLocationAndRotation(LineLocation, FRotator(0.0f, 0.0f, 0.0f));
+		const float Offset = (PlayerIndex - (ValidPawnCount - 1) * 0.5f) * LineSpacing;
+		const FVector LineLocation = LineCenter + LineRight * Offset;
+		PlayerPawn->SetActorLocationAndRotation(LineLocation, FRotator(0.0f, LineYaw, 0.0f));
 		if (FStructProperty* LookRotProp = FindFProperty<FStructProperty>(PlayerPawn->GetClass(), TEXT("lookRot")))
 		{
 			const FRotator NeutralLook(0.0f, 0.0f, 0.0f);
@@ -2039,10 +2294,27 @@ void AOreDealTablePlayerController::ClientStartGameOverCeremony_Implementation(A
 
 	if (ASpotLight* Light = CeremonySpotlight.Get(); Light && Light->GetLightComponent())
 	{
+		// The level's spot light is placed as Static, so moving it did nothing and the light stayed
+		// on the bar counter. Make it movable for the ceremony, and let it scatter in the fog so the
+		// roaming beam itself is visible.
+		Light->GetRootComponent()->SetMobility(EComponentMobility::Movable);
 		Light->GetLightComponent()->SetVisibility(false);
 		Light->GetLightComponent()->SetIntensity(32000.0f);
+		Light->GetLightComponent()->SetVolumetricScatteringIntensity(6.0f);
+		for (TActorIterator<AActor> FogIt(World); FogIt; ++FogIt)
+			if (UExponentialHeightFogComponent* Fog = FogIt->FindComponentByClass<UExponentialHeightFogComponent>())
+			{
+				Fog->SetVolumetricFog(true);
+				break;
+			}
 	}
 
+	{
+		TArray<UUserWidget*> HudWidgets;
+		UWidgetBlueprintLibrary::GetAllWidgetsOfClass(this, HudWidgets, UUserWidget::StaticClass(), true);
+		for (UUserWidget* HudWidget : HudWidgets)
+			if (HudWidget && HudWidget != CeremonyWidget && HudWidget->GetOwningPlayer() == this) HudWidget->SetVisibility(ESlateVisibility::Collapsed);
+	}
 	if (WinnerCamera) SetViewTargetWithBlend(WinnerCamera, 0.5f);
 	WinnerCoinSystem = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/MaterialTraders/Effects/NS_CoinBurst.NS_CoinBurst"));
 	if (!WinnerCoinSystem) WinnerCoinSystem = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/Asset/NS_CoinBurst.NS_CoinBurst"));
@@ -2067,6 +2339,25 @@ void AOreDealTablePlayerController::UpdateGameOverCeremony(float DeltaTime)
 		bWinnerCameraPhase = false;
 	}
 	UpdateCeremonySpotlight(DeltaTime);
+	if (CeremonyStage == 3)
+	{
+		// Winner highlight: hold the Winner_Camera shot for 3 s, then keep cutting between the
+		// level's other cine cameras (CineCameraActor2..4), each slowly pushing in on the winner.
+		CurrentCameraTimer += DeltaTime;
+		if (CurrentCameraTimer >= (CurrentCameraIndex == 0 ? 3.0f : 4.0f)) SwitchToNextRandomCamera();
+		if (AActor* Camera = CurrentActiveCamera.Get())
+			if (APawn* WinnerPawn = WinnerState.IsValid() ? WinnerState->GetPawn() : nullptr)
+			{
+				const FBox Bounds = CeremonyHeadBox(WinnerPawn);
+				const FVector Focus = Bounds.GetCenter();
+				const FVector Start = CameraInitialLocations.Contains(CurrentCameraIndex) ? CameraInitialLocations[CurrentCameraIndex] : Camera->GetActorLocation();
+				const float Push = FMath::Min(CurrentCameraTimer * 12.0f, FMath::Max(0.0f, static_cast<float>(FVector::Dist(Start, Focus)) - 150.0f));
+				const FVector Location = Start + (Focus - Start).GetSafeNormal() * Push;
+				Camera->SetActorLocation(Location);
+				Camera->SetActorRotation((Focus - Location).Rotation());
+			}
+		return;
+	}
 	if (CeremonyStage == 2)
 	{
 		ASpotLight* Light = CeremonySpotlight.Get();
@@ -2077,7 +2368,7 @@ void AOreDealTablePlayerController::UpdateGameOverCeremony(float DeltaTime)
 			bRandomCameraPhase = true;
 			bResultPromptActive = true;
 			const FString WinnerName = WinnerState.IsValid() ? WinnerState->GetPlayerName() : TEXT("플레이어");
-			if (CeremonyWidget) CeremonyWidget->SetPrompt(FText::FromString(FString::Printf(TEXT("%s 우승!"), *WinnerName)), true);
+			if (CeremonyWidget) CeremonyWidget->SetPrompt(FText::FromString(FString::Printf(TEXT("%s 승리!\nSpace : 결과 보기"), *WinnerName)), true);
 			if (UWorld* World = GetWorld(); World && WinnerCoinSystem)
 			{
 				SpawnWinnerCoinBurst();
@@ -2086,9 +2377,10 @@ void AOreDealTablePlayerController::UpdateGameOverCeremony(float DeltaTime)
 		}
 		else
 		{
-			const FBox Bounds = WinnerPawn->GetComponentsBoundingBox(true);
+			const FBox Bounds = CeremonyHeadBox(WinnerPawn);
 			const FVector SpotlightStop(Bounds.GetCenter().X, Bounds.GetCenter().Y, Bounds.Max.Z + 264.0f);
-			if (FVector::DistSquared(Light->GetActorLocation(), SpotlightStop) <= FMath::Square(20.0f))
+			// Settle within 30 cm, or after 2.5 s at the latest, then show the winner.
+			if (FVector::DistSquared(Light->GetActorLocation(), SpotlightStop) <= FMath::Square(30.0f) || CeremonyTimeElapsed >= 2.5f)
 			{
 				Light->SetActorLocation(SpotlightStop);
 				Light->SetActorRotation((FVector(Bounds.GetCenter().X, Bounds.GetCenter().Y, Bounds.Max.Z + 4.0f) - SpotlightStop).Rotation());
@@ -2096,7 +2388,7 @@ void AOreDealTablePlayerController::UpdateGameOverCeremony(float DeltaTime)
 				bRandomCameraPhase = true;
 				bResultPromptActive = true;
 				const FString WinnerName = WinnerState->GetPlayerName();
-				if (CeremonyWidget) CeremonyWidget->SetPrompt(FText::FromString(FString::Printf(TEXT("%s 우승!"), *WinnerName)), true);
+				if (CeremonyWidget) CeremonyWidget->SetPrompt(FText::FromString(FString::Printf(TEXT("%s 승리!\nSpace : 결과 보기"), *WinnerName)), true);
 				if (UWorld* World = GetWorld(); World && WinnerCoinSystem)
 				{
 					SpawnWinnerCoinBurst();
@@ -2114,8 +2406,16 @@ void AOreDealTablePlayerController::UpdateCeremonySpotlight(float DeltaTime)
 	int32 TargetIndex = 0;
 	if (CeremonyStage >= 2)
 	{
+		APawn* WinnerPawn = WinnerState.IsValid() ? WinnerState->GetPawn() : nullptr;
+		TargetIndex = INDEX_NONE;
 		for (int32 Index = 0; Index < CeremonyPlayers.Num(); ++Index)
-			if (CeremonyPlayers[Index].IsValid() && CeremonyPlayers[Index]->GetPlayerState() == WinnerState.Get()) { TargetIndex = Index; break; }
+			if (CeremonyPlayers[Index].IsValid() && CeremonyPlayers[Index].Get() == WinnerPawn) { TargetIndex = Index; break; }
+		if (TargetIndex == INDEX_NONE)
+		{
+			if (!WinnerPawn) return;
+			CeremonyPlayers.Add(WinnerPawn);
+			TargetIndex = CeremonyPlayers.Num() - 1;
+		}
 	}
 	else
 	{
@@ -2128,7 +2428,7 @@ void AOreDealTablePlayerController::UpdateCeremonySpotlight(float DeltaTime)
 	}
 	APawn* TargetPawn = CeremonyPlayers.IsValidIndex(TargetIndex) ? CeremonyPlayers[TargetIndex].Get() : nullptr;
 	if (!TargetPawn) return;
-	const FBox Bounds = TargetPawn->GetComponentsBoundingBox(true);
+	const FBox Bounds = CeremonyHeadBox(TargetPawn);
 	const FVector HeadPoint(Bounds.GetCenter().X, Bounds.GetCenter().Y, Bounds.Max.Z + 4.0f);
 	const FVector DesiredLocation = HeadPoint + FVector(0.0f, 0.0f, 260.0f);
 	const FRotator DesiredRotation = (HeadPoint - DesiredLocation).Rotation();
@@ -2141,7 +2441,7 @@ void AOreDealTablePlayerController::SpawnWinnerCoinBurst()
 	UWorld* World = GetWorld();
 	APawn* WinnerPawn = WinnerState.IsValid() ? WinnerState->GetPawn() : nullptr;
 	if (!World || !WinnerPawn || !WinnerCoinSystem) return;
-	const FBox Bounds = WinnerPawn->GetComponentsBoundingBox(true);
+	const FBox Bounds = CeremonyHeadBox(WinnerPawn);
 	const FVector CoinSpawnLocation(Bounds.GetCenter().X + FMath::FRandRange(-35.0f, 35.0f), Bounds.GetCenter().Y + FMath::FRandRange(-35.0f, 35.0f), Bounds.Max.Z + 220.0f);
 	if (UNiagaraComponent* CoinBurst = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, WinnerCoinSystem, CoinSpawnLocation, FRotator::ZeroRotator, FVector(0.55f)))
 		CoinBurst->SetAutoDestroy(true);
@@ -2171,7 +2471,7 @@ void AOreDealTablePlayerController::SwitchToNextRandomCamera()
 	const FString TargetLabel = FString::Printf(TEXT("CineCameraActor%d"), CurrentCameraIndex);
 	for (TActorIterator<AActor> It(World); It; ++It)
 	{
-		if (It->GetName().StartsWith(TargetLabel, ESearchCase::IgnoreCase))
+		if (CeremonyActorMatches(*It, *TargetLabel))
 		{
 			CurrentActiveCamera = *It;
 			// 현재 초기 위치 저장 (맵에 없을 시)
@@ -2312,10 +2612,103 @@ void AOreDealTablePlayerController::RestartCurrentMatch()
 
 void AOreDealTablePlayerController::HandleResultRematchClicked()
 {
-	RestartCurrentMatch();
+	// "한 판 더" marks this player ready (BP_PC_Table.ServerReadyRematch -> BP_PS_Table.bReadyRematch ->
+	// BP_GM_Table.CheckRematch, which server-travels everyone once all players are ready). Opening the
+	// level locally disconnected a client and its standalone game mode sent it to the main menu.
+	if (UFunction* ReadyRematch = FindFunction(TEXT("ServerReadyRematch")))
+	{
+		ProcessEvent(ReadyRematch, nullptr);
+		if (ResultWidgetInstance && ResultWidgetInstance->WidgetTree)
+		{
+			TArray<UWidget*> Widgets;
+			ResultWidgetInstance->WidgetTree->GetAllWidgets(Widgets);
+			for (UWidget* Widget : Widgets)
+				if (UButton* Button = Cast<UButton>(Widget); Button && Button->OnClicked.IsAlreadyBound(this, &AOreDealTablePlayerController::HandleResultRematchClicked))
+					Button->SetIsEnabled(false);
+		}
+		return;
+	}
+	if (HasAuthority() && GetNetMode() == NM_Standalone) RestartCurrentMatch();
 }
 
 void AOreDealTablePlayerController::HandleResultMainMenuClicked()
 {
 	ReturnToMainMenu();
 }
+
+#if !UE_BUILD_SHIPPING
+// Dev/test hook: "OreDeal.TestInput <Key> [<Key>...]" feeds a press+release of each key through the
+// local Table controller's normal InputKey path (same branches a real keyboard/mouse press takes).
+static FAutoConsoleCommandWithWorldAndArgs GOreDealTestInputCommand(
+	TEXT("OreDeal.TestInput"),
+	TEXT("Simulates key presses (e.g. LeftMouseButton, SpaceBar, C) on the local Ore Deal controller."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World) return;
+		// Run on the next tick: commands issued from editor scripting run under the editor script
+		// guard, which would execute Server RPCs locally instead of sending them.
+		TWeakObjectPtr<UWorld> WeakWorld(World);
+		World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda([WeakWorld, Args]()
+		{
+			UWorld* TargetWorld = WeakWorld.Get();
+			if (!TargetWorld) return;
+			for (FConstPlayerControllerIterator It = TargetWorld->GetPlayerControllerIterator(); It; ++It)
+				if (AOreDealTablePlayerController* PC = Cast<AOreDealTablePlayerController>(It->Get()); PC && PC->IsLocalController())
+					for (const FString& KeyName : Args)
+					{
+						const FKey Key(*KeyName);
+						PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key, IE_Pressed, 1.0f));
+						PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key, IE_Released, 0.0f));
+					}
+		}));
+	}));
+// Dev/test hook: "OreDeal.TestClickButton <Label>" sends a real Slate mouse press/release at the
+// on-screen centre of the visible UButton whose text is <Label>. It goes through Slate hit-testing,
+// so a widget layered above the button would swallow it exactly like a player's click.
+static FAutoConsoleCommandWithWorldAndArgs GOreDealTestClickButtonCommand(
+	TEXT("OreDeal.TestClickButton"),
+	TEXT("Clicks the visible button with the given label through Slate hit-testing."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World || Args.IsEmpty() || !FSlateApplication::IsInitialized()) return;
+		const FString Label = FString::Join(Args, TEXT(" "));
+		TWeakObjectPtr<UWorld> WeakWorld(World);
+		World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda([WeakWorld, Label]()
+		{
+		UWorld* World = WeakWorld.Get();
+		if (!World) return;
+		for (TObjectIterator<UButton> It; It; ++It)
+		{
+			UButton* Button = *It;
+			if (!Button || Button->GetWorld() != World || !Button->IsVisible() || !Button->GetCachedWidget().IsValid()) continue;
+			const UTextBlock* Text = Cast<UTextBlock>(Button->GetContent());
+			if (!Text || Text->GetText().ToString() != Label) continue;
+			const FVector2D Center = Button->GetCachedGeometry().GetAbsolutePositionAtCoordinates(FVector2D(0.5f, 0.5f));
+			FSlateApplication& Slate = FSlateApplication::Get();
+			const FModifierKeysState Modifiers;
+			Slate.ProcessMouseMoveEvent(FPointerEvent(0, Center, Center, TSet<FKey>(), EKeys::Invalid, 0.0f, Modifiers));
+			Slate.ProcessMouseButtonDownEvent(nullptr, FPointerEvent(0, Center, Center, TSet<FKey>({ EKeys::LeftMouseButton }), EKeys::LeftMouseButton, 0.0f, Modifiers));
+			Slate.ProcessMouseButtonUpEvent(FPointerEvent(0, Center, Center, TSet<FKey>(), EKeys::LeftMouseButton, 0.0f, Modifiers));
+			UE_LOG(LogTemp, Display, TEXT("Ore Deal test: clicked '%s' at %s"), *Label, *Center.ToString());
+			return;
+		}
+		UE_LOG(LogTemp, Display, TEXT("Ore Deal test: button '%s' not found"), *Label);
+		}));
+	}));
+// Dev/test hook: "OreDeal.TestEndGame" ends the game now (same path as the third deck depletion).
+static FAutoConsoleCommandWithWorld GOreDealTestEndGameCommand(
+	TEXT("OreDeal.TestEndGame"),
+	TEXT("Ends the Ore Deal game immediately and starts the ending ceremony (server world)."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (!World) return;
+		TWeakObjectPtr<UWorld> WeakWorld(World);
+		World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda([WeakWorld]()
+		{
+			if (AOreDealAuctionBroker* Broker = WeakWorld.IsValid() ? AOreDealAuctionBroker::Find(WeakWorld.Get()) : nullptr)
+				if (Broker->HasAuthority()) Broker->TriggerGameEnd();
+		}));
+	}));
+#endif
+
+

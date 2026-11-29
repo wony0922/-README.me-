@@ -409,6 +409,7 @@ bool AOreDealMarketBroker::PlaceCards(APlayerState* Player, const TArray<int32>&
 	if (!ReadIntArray(Board, TEXT("WagonTypes"), Types) || !ReadIntArray(Board, TEXT("WagonCounts"), Counts) || Types.Num() != Counts.Num()) return false;
 	for (int32 Resource : Cards)
 	{
+		if (Resource < 0 || Resource >= ResourceCount) return false;
 		int32 Slot = INDEX_NONE;
 		for (int32 I = 0; I < Counts.Num(); ++I) if (Counts[I] > 0 && Types[I] == Resource) { Slot = I; break; }
 		if (Slot == INDEX_NONE) for (int32 I = 0; I < Counts.Num(); ++I) if (Counts[I] <= 0) { Slot = I; break; }

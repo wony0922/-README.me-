@@ -20,6 +20,9 @@ struct FOreDealAuctionHudState
 	int32 PickerCursor = 0;
 	TArray<int32> PickerSelected;
 	FString PickerHint;
+	/** Trade-stage role and controls for non-active players, shown at the upper right. */
+	bool bTurnInfoVisible = false;
+	FString TurnInfo;
 
 	/** Bottom-right queue of taken cards that must be placed. Only the front card is shown. */
 	TArray<int32> PendingCards;
@@ -51,6 +54,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UCanvasPanel> RootCanvas;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> FlashText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> PickerHintText;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> TurnInfoText;
 	UPROPERTY(Transient) TArray<TObjectPtr<UBorder>> PickerCardWidgets;
 	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> PickerMarks;
 	UPROPERTY(Transient) TObjectPtr<UBorder> PendingCardWidget;

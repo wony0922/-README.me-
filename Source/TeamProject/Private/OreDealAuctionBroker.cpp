@@ -81,9 +81,25 @@ void AOreDealAuctionBroker::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>
 	DOREPLIFETIME(AOreDealAuctionBroker, FocusedPartner);
 	DOREPLIFETIME(AOreDealAuctionBroker, LotIndices);
 	DOREPLIFETIME(AOreDealAuctionBroker, Seats);
+	DOREPLIFETIME(AOreDealAuctionBroker, PlayedCardHistory);
 	DOREPLIFETIME(AOreDealAuctionBroker, Revision);
 	DOREPLIFETIME(AOreDealAuctionBroker, RemainingDeckCount);
 	DOREPLIFETIME(AOreDealAuctionBroker, DeckDepletionCount);
+	DOREPLIFETIME(AOreDealAuctionBroker, DeckCountsByType);
+	DOREPLIFETIME(AOreDealAuctionBroker, DiscardCountsByType);
+}
+
+void AOreDealAuctionBroker::UpdatePublicCardCounts()
+{
+	TArray<int32> Deck, Discard;
+	Deck.SetNumZeroed(8);
+	Discard.SetNumZeroed(8);
+	for (int32 Card : DrawDeck) if (Deck.IsValidIndex(Card)) ++Deck[Card];
+	for (int32 Card : DiscardPile) if (Discard.IsValidIndex(Card)) ++Discard[Card];
+	if (Deck == DeckCountsByType && Discard == DiscardCountsByType) return;
+	DeckCountsByType = MoveTemp(Deck);
+	DiscardCountsByType = MoveTemp(Discard);
+	ForceNetUpdate();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -201,6 +217,28 @@ const FOreDealAuctionSeat* AOreDealAuctionBroker::FindSeat(const APlayerState* P
 	return Player ? Seats.FindByPredicate([Player](const FOreDealAuctionSeat& Seat) { return Seat.Player == Player; }) : nullptr;
 }
 
+void AOreDealAuctionBroker::RecordPlayedCard(APlayerState* Player, int32 Resource)
+{
+	if (!HasAuthority() || !IsValid(Player) || Resource < 0 || Resource >= 8) return;
+	FOreDealPlayerCardHistory* History = PlayedCardHistory.FindByPredicate([Player](const FOreDealPlayerCardHistory& Entry) { return Entry.Player == Player; });
+	if (!History)
+	{
+		History = &PlayedCardHistory.AddDefaulted_GetRef();
+		History->Player = Player;
+		History->Counts.SetNumZeroed(8);
+	}
+	if (History->Counts.Num() != 8) History->Counts.SetNumZeroed(8);
+	++History->Counts[Resource];
+	ForceNetUpdate();
+}
+
+void AOreDealAuctionBroker::GetPlayedCardCounts(const APlayerState* Player, TArray<int32>& OutCounts) const
+{
+	OutCounts.Init(0, 8);
+	if (const FOreDealPlayerCardHistory* History = PlayedCardHistory.FindByPredicate([Player](const FOreDealPlayerCardHistory& Entry) { return Entry.Player == Player; }))
+		for (int32 Index = 0; Index < FMath::Min(8, History->Counts.Num()); ++Index) OutCounts[Index] = FMath::Max(0, History->Counts[Index]);
+}
+
 FOreDealAuctionSeat* AOreDealAuctionBroker::FindSeatMutable(const APlayerState* Player)
 {
 	return Player ? Seats.FindByPredicate([Player](const FOreDealAuctionSeat& Seat) { return Seat.Player == Player; }) : nullptr;
@@ -273,6 +311,12 @@ void AOreDealAuctionBroker::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	if (!HasAuthority()) return;
+	PublicCountsElapsed += DeltaSeconds;
+	if (PublicCountsElapsed >= 0.25f)
+	{
+		PublicCountsElapsed = 0.0f;
+		UpdatePublicCardCounts();
+	}
 
 	AActor* Deck = FindDeck(GetWorld());
 	const FObjectPropertyBase* TurnProperty = Deck ? FindFProperty<FObjectPropertyBase>(Deck->GetClass(), TEXT("TurnPS")) : nullptr;
@@ -567,6 +611,7 @@ void AOreDealAuctionBroker::PlantHandCard(APlayerState* Player, int32 WagonIndex
 	if (!Board || !ReadHand(Player, Hand) || Hand.IsEmpty()) return;
 	int32 PlacedIndex = INDEX_NONE;
 	if (!UOreDealTurnBridge::ExecutePlantCard(Board, Player, Hand[0], WagonIndex, PlacedIndex)) return;
+	RecordPlayedCard(Player, Hand[0]);
 	Hand.RemoveAt(0);
 	WriteIntArray(Pawn, TEXT("HandCards"), Hand);
 	CallIfExists(Pawn, TEXT("OnRep_HandCards"));
@@ -651,6 +696,7 @@ void AOreDealAuctionBroker::PlacePending(APlayerState* Player, int32 WagonIndex)
 		Touch();
 		return;
 	}
+	RecordPlayedCard(Player, Resource);
 	Seat->PendingCards.RemoveAt(0);
 	if (!Seat->PendingReturnable.IsEmpty()) Seat->PendingReturnable.RemoveAt(0);
 	if (AOreDealTablePlayerController* PC = Cast<AOreDealTablePlayerController>(Player->GetPlayerController()))

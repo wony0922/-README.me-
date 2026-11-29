@@ -22,6 +22,7 @@ class UOreDealAuctionComponent;
 class UOreDealStoreComponent;
 class UOreDealStoreWidget;
 class UOreDealInventoryWidget;
+class UOreDealDeckInfoWidget;
 class UUserWidget;
 class APlayerState;
 struct FInputKeyEventArgs;
@@ -89,6 +90,8 @@ public:
 	UFUNCTION(BlueprintImplementableEvent, Category="Ore Deal|Store")
 	void BP_GrantStoreWagonSlotUpgrade();
 	UFUNCTION(Client, Reliable) void ClientShowSaleToast(const FString& Resource, int32 Count);
+	/** Shows a store item's picture big in the middle of this player's screen for about a second. */
+	UFUNCTION(Client, Reliable) void ClientShowItemSplash(FName ItemId);
 	UFUNCTION(Client, Reliable) void ClientReceiveChat(const FString& Sender, const FString& Message);
 	UFUNCTION(Client, Reliable) void ClientPlayProtectedCardFeedback(int32 WagonIndex);
 	UFUNCTION(Client, Reliable) void ClientPlayWagonEffect(AActor* Board, int32 WagonIndex, EOreDealSlotEffect EffectType);
@@ -131,6 +134,8 @@ public:
 	/** 더 많은 나무 효과(나무 획득량 2배) 활성화 여부 */
 	UPROPERTY(Replicated)
 	bool bHasWoodAxe = false;
+	UPROPERTY(Replicated)
+	bool bHasAIGlasses = false;
 	UPROPERTY(Transient) TObjectPtr<AActor> HeldBottle;
 	bool bHoldingBottleLocal = false;
 
@@ -157,6 +162,13 @@ protected:
 	TObjectPtr<UOreDealStoreComponent> StoreComponent;
 	UPROPERTY(Transient)
 	TObjectPtr<UOreDealInventoryWidget> InventoryWidget;
+	/** AI glasses panel (Tab): draw-deck and discard-pile contents. */
+	UPROPERTY(Transient)
+	TObjectPtr<UOreDealDeckInfoWidget> DeckInfoWidget;
+public:
+	/** Opens/closes the AI glasses card panel (Tab or the [AI 안경 (Tab)] button); needs the glasses. */
+	void ToggleDeckInfo();
+protected:
 	/** Ordered shop products; editable in BP_PC_Table's defaults. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Ore Deal|Store")
 	TArray<FOreDealStoreItem> StoreItems;

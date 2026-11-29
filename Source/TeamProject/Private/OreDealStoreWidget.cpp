@@ -345,6 +345,7 @@ void UOreDealStoreWidget::Build()
 
 	// ---- Player status page.
 	InventoryPage = AddPage(10);
+	// (The old "플레이어 진행 현황" title sat under the STORE sign and showed through it; removed.)
 	for (int32 Index = 0; Index < 4; ++Index)
 	{
 		const float X = 300.0f + (Index % 2) * 360.0f;
@@ -356,10 +357,20 @@ void UOreDealStoreWidget::Build()
 		PlayerGoldTexts.Add(AddText(InventoryPage, 19, Ink(), X + 88.0f, Y + 88.0f, FVector2D(0.0f, 0.5f), 2));
 		AddImage(InventoryPage, WoodIconTexture, X + 175.0f, Y + 70.0f, 34.0f, 34.0f, 2);
 		PlayerWoodTexts.Add(AddText(InventoryPage, 19, Ink(), X + 218.0f, Y + 88.0f, FVector2D(0.0f, 0.5f), 2));
-		AddImage(InventoryPage, AxeIcon, X + 42.0f, Y + 128.0f, 48.0f, 48.0f, 2);
-		PlayerAxeTexts.Add(AddText(InventoryPage, 17, Ink(), X + 100.0f, Y + 152.0f, FVector2D(0.0f, 0.5f), 2));
-		AddImage(InventoryPage, WagonUpgradeIcon, X + 174.0f, Y + 128.0f, 48.0f, 48.0f, 2);
-		PlayerWagonTexts.Add(AddText(InventoryPage, 17, Ink(), X + 232.0f, Y + 152.0f, FVector2D(0.0f, 0.5f), 2));
+		UTextBlock* ItemStatus = AddText(InventoryPage, 18, Ink(), X + 165.0f, Y + 112.0f, FVector2D(0.5f, 0.0f), 2);
+		{
+			// A little larger than the old 18 pt; one owned item per line.
+			FSlateFontInfo StatusFont = ItemStatus->GetFont();
+			StatusFont.Size = 22;
+			ItemStatus->SetFont(StatusFont);
+		}
+		ItemStatus->SetAutoWrapText(true);
+		ItemStatus->SetWrapTextAt(275.0f);
+		PlayerItemStatusTexts.Add(ItemStatus);
+		UTextBlock* PlayedCards = AddText(InventoryPage, 18, Ink(), X + 165.0f, Y + 200.0f, FVector2D(0.5f, 0.0f), 2);
+		PlayedCards->SetAutoWrapText(true);
+		PlayedCards->SetWrapTextAt(275.0f);
+		PlayerPlayedCardTexts.Add(PlayedCards);
 	}
 
 	// ---- Sell page: one card frame per wagon.
@@ -935,13 +946,18 @@ void UOreDealStoreWidget::RefreshView()
 			const bool bPresent = Current.PlayerStatuses.IsValidIndex(Index);
 			const FOreDealStoreState::FPlayerStatus Empty;
 			const auto& Status = bPresent ? Current.PlayerStatuses[Index] : Empty;
-			SetLabel(PlayerNameTexts[Index], bPresent ? Status.Name : TEXT("빈 자리"));
+			SetLabel(PlayerNameTexts[Index], bPresent ? FString::Printf(TEXT("%d위  %s"), Status.Rank, *Status.Name) : TEXT("빈 자리"));
 			SetLabel(PlayerGoldTexts[Index], bPresent ? FString::Printf(TEXT("%d"), Status.Gold) : TEXT("—"));
 			SetLabel(PlayerWoodTexts[Index], bPresent ? FString::Printf(TEXT("%d"), Status.Wood) : TEXT("—"));
-			SetLabel(PlayerAxeTexts[Index], Status.bHasAxe ? TEXT("도끼 보유") : TEXT("도끼 없음"));
-			SetLabel(PlayerWagonTexts[Index], Status.bHasWagonSlot ? TEXT("슬롯 보유") : TEXT("슬롯 없음"));
-			PlayerAxeTexts[Index]->SetColorAndOpacity(FSlateColor(Status.bHasAxe ? Good() : Ink() * 0.55f));
-			PlayerWagonTexts[Index]->SetColorAndOpacity(FSlateColor(Status.bHasWagonSlot ? Good() : Ink() * 0.55f));
+			TArray<FString> ActiveItems;
+			if (Status.bHasAIGlasses) ActiveItems.Add(TEXT("AI 안경 보유"));
+			if (Status.bHasAxe) ActiveItems.Add(TEXT("도끼 보유"));
+			if (Status.BottleCount > 0) ActiveItems.Add(FString::Printf(TEXT("술병 %d개 보유"), Status.BottleCount));
+			if (Status.bHasWagonSlot) ActiveItems.Add(TEXT("추가 슬롯 보유"));
+			const FString ItemStatus = FString::Join(ActiveItems, TEXT("\n"));
+			SetLabel(PlayerItemStatusTexts[Index], bPresent ? ItemStatus : TEXT(""));
+			PlayerItemStatusTexts[Index]->SetColorAndOpacity(FSlateColor(bPresent ? Ink() : Ink() * 0.55f));
+			SetLabel(PlayerPlayedCardTexts[Index], bPresent && !Status.PlayedCards.IsEmpty() ? FString::Printf(TEXT("누적 배치: %s"), *Status.PlayedCards) : FString());
 		}
 	}
 

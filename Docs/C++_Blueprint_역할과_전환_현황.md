@@ -1,6 +1,6 @@
 # C++ / Blueprint 역할 및 전환 현황
 
-> 기준일: 2026-11-21  
+> 기준일: 2026-11-29  
 > 프로젝트: Unreal Engine 5.8, `-README.me-`  
 > 이 문서는 C++ 파일의 책임, 관련 Blueprint의 역할, 실제 전환 여부를 한곳에서 추적한다. 작업별 상세 이력은 [AI_작업노트.md](./AI_작업노트.md)를 참고한다.
 
@@ -62,3 +62,11 @@
 - 다음 UI·시각 전환 후보: `OreDealPreGameComponent`, `OreDealAuctionDisplay`, `OreDealAuctionHudWidget`, `OreDealHandViewWidget`, `OreDealInteractionWidget`, `OreDealStoreWidget`.
 - `OreDealMarketBroker`와 `OreDealMerchantStand`는 실제 사용 참조 확인 전까지 삭제하거나 대체 완료로 간주하지 않는다.
 - 상점의 기존 화면 구성을 복원하기 위해 네이티브 `Build()`를 다시 활성화했다. 현재 활성 화면의 Blueprint 전환은 완료되지 않았다. 새 모듈이 로드된 뒤 PIE 시각 확인과 구매·판매·확인 흐름 검증을 수행한다. 상인 중앙 조준 클릭 검증은 별도로 남아 있다.
+
+## 2026-11-29 변경 요약
+
+- `OreDealTablePlayerController`: 드로우·공개 카드를 덱(`AOreDealAuctionBroker::DrawCard`)에서 뽑도록 BP의 0~4 랜덤을 서버에서 교체, 브로커에 `DA_CardInfo` 연결, 술병 배치/집기/던지기 수정, 3번 마차 패널(`EnsureThirdWagonPanel`), 엔딩 카메라·스포트라이트·재시작(`ServerReadyRematch`) 수정, 개발용 콘솔 명령(`OreDeal.TestInput/TestClickButton/TestEndGame`, Shipping 제외).
+- `OreDealAuctionComponent`: 모드별 조작 안내 `BuildControlGuide()`(WBP_HUD TxtTurn에 표시), 8종 카드 머티리얼 강제 갱신(손패·마차·덱).
+- `WBP_HUD`: `RefreshHUD`에서 상대 턴에도 `GetTurnStageLabel`을 표시하도록 연결 변경(저장됨).
+- 레벨 `Lvl_Table`: Winner_Camera·CineCameraActor2~4·SpotLight에 태그 추가(저장됨). 상세는 AI_작업노트 14장.
+- (2차) 새 파일 `OreDealDeckInfoWidget.h/.cpp`: AI 안경 Tab 패널(덱·버린 카드 현황, C++ 위젯). `AOreDealAuctionBroker`에 공개 카드 수 복제 배열 추가. 레벨 마차판 4개 재배치(3번 슬롯 인스턴스 값 오류 해결). 상세는 AI_작업노트 15장.

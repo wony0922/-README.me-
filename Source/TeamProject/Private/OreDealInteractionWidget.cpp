@@ -6,6 +6,7 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/EditableTextBox.h"
 #include "Components/HorizontalBox.h"
+#include "Components/Image.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/ScrollBox.h"
 #include "Components/Slider.h"
@@ -17,6 +18,7 @@
 #include "Engine/Texture2D.h"
 #include "Rendering/DrawElements.h"
 #include "Engine/World.h"
+#include "TimerManager.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "Misc/ConfigCacheIni.h"
@@ -318,6 +320,18 @@ void UOreDealInteractionWidget::BuildInterface()
 	ToastPanel->SetVisibility(ESlateVisibility::Collapsed);
 	SetCanvasRect(RootCanvas, ToastPanel, FVector2D(-22.0f, 22.0f), FVector2D(470.0f, 72.0f), FVector2D(1.0f, 0.0f), FVector2D(1.0f, 0.0f));
 
+	// Item splash (e.g. the chaos card): centred, above the rest of this HUD, hidden until used.
+	ItemSplash = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("ItemSplash"));
+	ItemSplash->SetVisibility(ESlateVisibility::Collapsed);
+	ItemSplash->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
+	if (UCanvasPanelSlot* SplashSlot = RootCanvas->AddChildToCanvas(ItemSplash))
+	{
+		SplashSlot->SetAnchors(FAnchors(0.5f, 0.5f));
+		SplashSlot->SetAlignment(FVector2D(0.5f, 0.5f));
+		SplashSlot->SetSize(FVector2D(560.0f, 560.0f));
+		SplashSlot->SetZOrder(100);
+	}
+
 	UButton* MerchantButton = MakeButton(WidgetTree, TEXT("상점 (F)"), 20);
 	// Named so UOreDealPreGameComponent can hide it until the host starts the game.
 	MerchantButton->Rename(TEXT("StoreButton"));
@@ -328,6 +342,15 @@ void UOreDealInteractionWidget::BuildInterface()
 	MerchantButton->SetBackgroundColor(FLinearColor(1.0f, 0.78f, 0.12f, 1.0f));
 	// Sits just under the collapsed chat panel (18 + 132 + gap).
 	SetCanvasRect(RootCanvas, MerchantButton, FVector2D(20.0f, 160.0f), FVector2D(220.0f, 56.0f));
+
+	// [AI 안경 (Tab)] button, same look as the store button right above it. Shown once owned;
+	// clicking it opens the card panel just like Tab.
+	AIGlassesHint = MakeButton(WidgetTree, TEXT("AI 안경 (Tab)"), 20);
+	AIGlassesHint->Rename(TEXT("AIGlassesButton"));
+	AIGlassesHint->OnClicked.AddDynamic(this, &UOreDealInteractionWidget::OnAIGlassesClicked);
+	AIGlassesHint->SetBackgroundColor(FLinearColor(1.0f, 0.78f, 0.12f, 1.0f));
+	AIGlassesHint->SetVisibility(ESlateVisibility::Collapsed);
+	SetCanvasRect(RootCanvas, AIGlassesHint, FVector2D(20.0f, 224.0f), FVector2D(220.0f, 56.0f));
 
 	// The old wagon sales panel is gone: selling now lives in the store window (F, UOreDealStoreWidget),
 	// so its widgets are no longer built. SalesPanel stays null and IsSalesOpen() is always false.
@@ -436,6 +459,13 @@ void UOreDealInteractionWidget::BuildInterface()
 void UOreDealInteractionWidget::NativeTick(const FGeometry& Geometry, float DeltaTime)
 {
 	Super::NativeTick(Geometry, DeltaTime);
+	// The collapsed chat always shows the newest lines. (ScrollToEnd right after rebuilding the lines
+	// used the old, unwrapped layout and stopped short, so new messages stayed out of view.)
+	if (ChatScroll && !bChatExpanded)
+	{
+		const float End = ChatScroll->GetScrollOffsetOfEnd();
+		if (ChatScroll->GetScrollOffset() < End - 0.5f) ChatScroll->SetScrollOffset(End);
+	}
 	if (bHandRackOpen)
 	{
 		for (int32 I = 0; I < HandCardBorders.Num(); ++I)
@@ -470,6 +500,29 @@ void UOreDealInteractionWidget::NativeTick(const FGeometry& Geometry, float Delt
 	{
 		SalesRefreshElapsed += DeltaTime;
 		if (SalesRefreshElapsed >= 0.35f) { SalesRefreshElapsed = 0.0f; RefreshSales(); }
+	}
+	if (ItemSplash && ItemSplash->GetVisibility() != ESlateVisibility::Collapsed)
+	{
+		// 0-0.18 s pop in, hold until 1.0 s, then fade out over 0.6 s while drifting slightly larger.
+		ItemSplashElapsed += DeltaTime;
+		const float T = ItemSplashElapsed;
+		float Scale = 1.0f;
+		float Alpha = 1.0f;
+		if (T < 0.18f)
+		{
+			const float P = T / 0.18f;
+			Scale = FMath::Lerp(0.55f, 1.0f, FMath::InterpEaseOut(0.0f, 1.0f, P, 3.0f)) + 0.06f * FMath::Sin(P * PI);
+			Alpha = P;
+		}
+		else if (T > 1.0f)
+		{
+			const float P = FMath::Clamp((T - 1.0f) / 0.6f, 0.0f, 1.0f);
+			Scale = FMath::Lerp(1.0f, 1.12f, P);
+			Alpha = 1.0f - FMath::InterpEaseIn(0.0f, 1.0f, P, 2.0f);
+		}
+		ItemSplash->SetRenderScale(FVector2D(Scale, Scale));
+		ItemSplash->SetRenderOpacity(Alpha);
+		if (T >= 1.6f) ItemSplash->SetVisibility(ESlateVisibility::Collapsed);
 	}
 	if (ToastPanel && ToastPanel->GetVisibility() != ESlateVisibility::Collapsed)
 	{
@@ -798,6 +851,12 @@ void UOreDealInteractionWidget::OnMarketDeclineClicked()
 	if (AOreDealTablePlayerController* PC = Cast<AOreDealTablePlayerController>(GetOwningPlayer())) PC->RequestMarketConsent(false);
 }
 
+void UOreDealInteractionWidget::SetAIGlassesHintVisible(bool bVisible)
+{
+	const ESlateVisibility Wanted = bVisible ? ESlateVisibility::Visible : ESlateVisibility::Collapsed;
+	if (AIGlassesHint && AIGlassesHint->GetVisibility() != Wanted) AIGlassesHint->SetVisibility(Wanted);
+}
+
 void UOreDealInteractionWidget::SetDrawPromptVisible(bool bVisible)
 {
 	if (DrawPromptText)
@@ -898,6 +957,8 @@ void UOreDealInteractionWidget::ApplyChatSettings()
 void UOreDealInteractionWidget::AddChatMessage(const FString& Sender, const FString& Message)
 {
 	if (!ChatScroll || !WidgetTree) return;
+	// Only keep the reader's position while they are scrolled up in the expanded log; otherwise
+	// (and always while collapsed) the newest line is shown.
 	const bool bWasAtEnd = !bChatExpanded || ChatScroll->GetScrollOffset() + 8.0f >= ChatScroll->GetScrollOffsetOfEnd();
 	const float PreviousScrollOffset = ChatScroll->GetScrollOffset();
 	const FString Line = Sender == TEXT("보호")
@@ -906,14 +967,34 @@ void UOreDealInteractionWidget::AddChatMessage(const FString& Sender, const FStr
 	ChatHistory.Add(Line);
 	if (ChatHistory.Num() > 100) ChatHistory.RemoveAt(0, ChatHistory.Num() - 100);
 	ChatScroll->ClearChildren();
+	static const FLinearColor PurchaseRed = FLinearColor(FColor(0xB8, 0x1E, 0x14));
 	for (const FString& Item : ChatHistory)
 	{
 		UTextBlock* ChatLine = MakeLabel(WidgetTree, Item, 15);
-		ChatLine->SetColorAndOpacity(FSlateColor(DuiInk));
+		// Store purchases / item use ("... 사용(구매)!", "술병 사용!") stand out in red.
+		const bool bPurchase = Item.StartsWith(TEXT("상점:")) || Item.Contains(TEXT("사용(구매)"));
+		ChatLine->SetColorAndOpacity(FSlateColor(bPurchase ? PurchaseRed : DuiInk));
 		ChatLine->SetAutoWrapText(true);
 		ChatScroll->AddChild(ChatLine);
 	}
-	if (bWasAtEnd) ChatScroll->ScrollToEnd();
+	if (bWasAtEnd)
+	{
+		// The new lines have no layout yet, so scrolling now only reaches the old end. Scroll again
+		// once Slate has measured them.
+		ChatScroll->ScrollToEnd();
+		if (UWorld* World = GetWorld())
+		{
+			TWeakObjectPtr<UScrollBox> WeakScroll(ChatScroll);
+			World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda([WeakScroll]()
+			{
+				if (UScrollBox* Scroll = WeakScroll.Get()) Scroll->SetScrollOffset(Scroll->GetScrollOffsetOfEnd());
+			}));
+			World->GetTimerManager().SetTimer(ChatScrollFollowUp, FTimerDelegate::CreateLambda([WeakScroll]()
+			{
+				if (UScrollBox* Scroll = WeakScroll.Get()) Scroll->SetScrollOffset(Scroll->GetScrollOffsetOfEnd());
+			}), 0.1f, false);
+		}
+	}
 	else ChatScroll->SetScrollOffset(PreviousScrollOffset);
 }
 
@@ -922,6 +1003,16 @@ void UOreDealInteractionWidget::OnChatTextCommitted(const FText& Text, ETextComm
 	if (CommitMethod != ETextCommit::OnEnter) return;
 	if (AOreDealTablePlayerController* PC = Cast<AOreDealTablePlayerController>(GetOwningPlayer()))
 		PC->HandleChatEnter();
+}
+
+void UOreDealInteractionWidget::ShowItemSplash(UTexture2D* Texture)
+{
+	if (!ItemSplash || !Texture) return;
+	ItemSplash->SetBrushFromTexture(Texture);
+	ItemSplash->SetRenderOpacity(0.0f);
+	ItemSplash->SetRenderScale(FVector2D(0.55f, 0.55f));
+	ItemSplash->SetVisibility(ESlateVisibility::HitTestInvisible);
+	ItemSplashElapsed = 0.0f;
 }
 
 void UOreDealInteractionWidget::ShowSaleToast(const FString& Resource, int32 Count)
@@ -949,6 +1040,11 @@ void UOreDealInteractionWidget::RefreshSales()
 		if (SalesLabels[I]) SalesLabels[I]->SetText(FText::FromString(Info.IsEmpty() ? FString::Printf(TEXT("마차 %d: 비어 있음"), I + 1) : Info));
 		if (SalesButtons.IsValidIndex(I) && SalesButtons[I]) SalesButtons[I]->SetIsEnabled(bCanSell);
 	}
+}
+
+void UOreDealInteractionWidget::OnAIGlassesClicked()
+{
+	if (AOreDealTablePlayerController* PC = Cast<AOreDealTablePlayerController>(GetOwningPlayer())) PC->ToggleDeckInfo();
 }
 
 void UOreDealInteractionWidget::OnMerchantClicked()

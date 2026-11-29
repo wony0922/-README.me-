@@ -1,6 +1,8 @@
 #include "OreDealThrowableBottle.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "GameFramework/Controller.h"
+#include "GameFramework/Pawn.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
@@ -32,7 +34,8 @@ AOreDealThrowableBottle::AOreDealThrowableBottle()
 	if (CylinderMesh.Succeeded())
 	{
 		BottleMesh->SetStaticMesh(CylinderMesh.Object);
-		BottleMesh->SetRelativeScale3D(FVector(0.22f, 0.22f, 0.30f));
+		// About 9 cm wide and 17 cm tall overall, close to the deck cards' scale on the table.
+		BottleMesh->SetRelativeScale3D(FVector(0.09f, 0.09f, 0.12f));
 		BottleNeck->SetStaticMesh(CylinderMesh.Object);
 		BottleNeck->SetRelativeLocation(FVector(0.0f, 0.0f, 27.0f));
 		BottleNeck->SetRelativeScale3D(FVector(0.085f, 0.085f, 0.16f));
@@ -63,6 +66,17 @@ AOreDealThrowableBottle::AOreDealThrowableBottle()
 		BottleLip->SetMaterial(0, CorkMaterial.Object);
 		BottleCork->SetMaterial(0, CorkMaterial.Object);
 	}
+	// One lathed bottle mesh shaped like the store icon (amber glass, label band, cork; 17 cm tall,
+	// origin at its centre). The primitive-shape parts above are only a fallback if it is missing.
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> ShapedBottle(TEXT("/Game/MaterialTraders/Props/SM_Bottle.SM_Bottle"));
+	if (ShapedBottle.Succeeded())
+	{
+		BottleMesh->SetStaticMesh(ShapedBottle.Object);
+		BottleMesh->SetRelativeScale3D(FVector::OneVector);
+		BottleMesh->EmptyOverrideMaterials();
+		for (UStaticMeshComponent* Part : { BottleShoulder.Get(), BottleNeck.Get(), BottleLip.Get(), BottleLabel.Get(), BottleCork.Get() })
+			if (Part) { Part->SetStaticMesh(nullptr); Part->SetVisibility(false); }
+	}
 	Tags.AddUnique(TEXT("OreDealBottle"));
 	BottleMesh->SetCollisionProfileName(TEXT("PhysicsActor"));
 	BottleMesh->SetNotifyRigidBodyCollision(true);
@@ -73,14 +87,34 @@ AOreDealThrowableBottle::AOreDealThrowableBottle()
 
 void AOreDealThrowableBottle::InitializeBottle()
 {
+	if (!BottleMesh->GetStaticMesh() || BottleMesh->GetStaticMesh()->GetName() != TEXT("SM_Bottle")) BottleMesh->SetRelativeScale3D(FVector(0.09f, 0.09f, 0.12f));
 	Tags.AddUnique(TEXT("OreDealBottle"));
+	bThrown = false;
+	// The table meshes have no physics collision, so a simulated bottle fell through the table and
+	// the floor right after the purchase. Resting bottles stand still (still hit by the centre-pointer
+	// query); physics only starts when the bottle is thrown.
+	BottleMesh->SetSimulatePhysics(false);
+	BottleMesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 }
 
 void AOreDealThrowableBottle::SetHeld(bool bInHeld)
 {
 	bHeld = bInHeld;
-	BottleMesh->SetSimulatePhysics(!bHeld);
+	if (bInHeld) bThrown = false;
+	// Held bottles follow the hand; a released bottle only simulates once it is thrown (SetThrown).
+	BottleMesh->SetSimulatePhysics(false);
 	BottleMesh->SetCollisionEnabled(bHeld ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryAndPhysics);
+}
+
+void AOreDealThrowableBottle::SetThrown(bool bInThrown)
+{
+	bThrown = bInThrown;
+	if (bThrown)
+	{
+		BottleMesh->SetSimulatePhysics(true);
+		// Nothing on the table stops a flying bottle for sure; clean it up after its arc.
+		SetLifeSpan(3.0f);
+	}
 }
 
 void AOreDealThrowableBottle::BeginDrink()
@@ -116,5 +150,9 @@ void AOreDealThrowableBottle::NotifyHit(UPrimitiveComponent* MyComp, AActor* Oth
 	bool bSelfMoved, FVector HitLocation, FVector HitNormal, FVector NormalImpulse, const FHitResult& Hit)
 {
 	Super::NotifyHit(MyComp, Other, OtherComp, bSelfMoved, HitLocation, HitNormal, NormalImpulse, Hit);
-	if (HasAuthority() && !bHeld && Other && Other != GetOwner()) Destroy();
+	// The thrower's own pawn (and the controller that owns the bottle) never breaks it on release.
+	const AController* OwnerController = Cast<AController>(GetOwner());
+	const AActor* ThrowerPawn = OwnerController ? OwnerController->GetPawn() : nullptr;
+	// Breaks on another player; anything else (deck, boards) just deflects it until its life span ends.
+	if (HasAuthority() && bThrown && !bHeld && Cast<APawn>(Other) && Other != ThrowerPawn) Destroy();
 }
