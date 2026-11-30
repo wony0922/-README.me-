@@ -282,6 +282,31 @@ AActor* AOreDealTablePlayerController::GetPlayerBoard() const
 	return Board;
 }
 
+/**
+ * After the game starts, a wagon board stays visible only while a player sits at it (local view only).
+ * Before the start BP_PC_Table hides every board itself and shows them all once the game begins.
+ */
+static void UpdateEmptySeatBoardsFor(AOreDealTablePlayerController* PC, bool bInEndingCeremony)
+{
+	UWorld* World = PC ? PC->GetWorld() : nullptr;
+	// The ending ceremony moves every pawn behind the bar, so nearest-board matching no longer holds.
+	if (!World || !PC->IsLocalController() || !PC->IsStoreGameStarted() || bInEndingCeremony) return;
+	AGameStateBase* GameState = World->GetGameState();
+	UClass* BoardClass = StaticLoadClass(AActor::StaticClass(), nullptr, TEXT("/Game/MaterialTraders/Blueprints/BP_CardBoard.BP_CardBoard_C"));
+	if (!GameState || !BoardClass) return;
+	TSet<AActor*> OccupiedBoards;
+	for (APlayerState* Player : GameState->PlayerArray)
+		if (const APawn* SeatedPawn = Player ? Player->GetPawn() : nullptr)
+			if (AActor* Board = AOreDealAuctionBroker::FindBoardFor(World, SeatedPawn))
+				OccupiedBoards.Add(Board);
+	if (OccupiedBoards.IsEmpty()) return; // pawns not replicated yet: leave the boards as they are
+	for (TActorIterator<AActor> It(World, BoardClass); It; ++It)
+	{
+		const bool bHide = !OccupiedBoards.Contains(*It);
+		if (It->IsHidden() != bHide) It->SetActorHiddenInGame(bHide);
+	}
+}
+
 void AOreDealTablePlayerController::PlayerTick(float DeltaTime)
 {
 	CleanUpBoardWagonTexts();
@@ -291,6 +316,7 @@ void AOreDealTablePlayerController::PlayerTick(float DeltaTime)
 	{
 		StackLabelRefreshElapsed = 0.0f;
 		UpdateWagonStackLabels();
+		UpdateEmptySeatBoardsFor(this, bInGameOverCeremony);
 	}
 	UpdateProtectedCardFeedback(DeltaTime);
 	UpdateCenterModeWagonGlow();
