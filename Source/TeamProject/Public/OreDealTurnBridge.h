@@ -28,6 +28,11 @@ public:
 	static FText GetTurnStageLabel(AActor* CardDeck);
 
 	/** Plants a card onto a board with auto-matching, 1-card waste protection, sale/shatter settlement, and Niagara effects. */
+	/** Next turn player going around the table (by seat angle around the card deck), not by join order.
+	 *  Seats 0/1 face each other and 2/3 face each other, so this gives 0 -> 2 -> 1 -> 3. */
+	UFUNCTION(BlueprintPure, Category="Ore Deal|Turn")
+	static APlayerState* GetNextTurnPlayer(AActor* CardDeck, APlayerState* CurrentPlayer);
+
 	UFUNCTION(BlueprintCallable, Category="Ore Deal|Turn")
 	static bool ExecutePlantCard(AActor* Board, APlayerState* Player, int32 Resource, int32 DesiredWagonIndex, int32& OutPlacedWagonIndex);
 };

@@ -158,6 +158,51 @@ namespace
 	}
 
 	/**
+	 * +1/-1: which way seat 0 sees the deck's local Y axis (seat 0 = the BP_CardBoard with SeatIndex 0).
+	 * Used so every viewer gets the same left/right card order seat 0 has.
+	 */
+	float DeckSeatZeroSign(const AActor* Deck)
+	{
+		static TWeakObjectPtr<const AActor> CachedDeck;
+		static float CachedSign = 1.0f;
+		if (CachedDeck.Get() == Deck) return CachedSign;
+		CachedDeck = Deck;
+		CachedSign = 1.0f;
+		UClass* BoardClass = StaticLoadClass(AActor::StaticClass(), nullptr, TEXT("/Game/MaterialTraders/Blueprints/BP_CardBoard.BP_CardBoard_C"));
+		if (!BoardClass || !Deck->GetWorld()) return CachedSign;
+		const FIntProperty* SeatProperty = FindFProperty<FIntProperty>(BoardClass, TEXT("SeatIndex"));
+		for (TActorIterator<AActor> It(Deck->GetWorld(), BoardClass); It; ++It)
+		{
+			if (!SeatProperty || SeatProperty->GetPropertyValue_InContainer(*It) != 0) continue;
+			FVector SeatToDeck = Deck->GetActorLocation() - It->GetActorLocation();
+			SeatToDeck.Z = 0.0f;
+			if (!SeatToDeck.Normalize()) break;
+			const FVector SeatRight = FVector::CrossProduct(FVector::UpVector, SeatToDeck);
+			CachedSign = FVector::DotProduct(Deck->GetActorRightVector(), SeatRight) >= 0.0f ? 1.0f : -1.0f;
+			break;
+		}
+		return CachedSign;
+	}
+
+	/**
+	 * World position of a centre card for one viewer. The row used to run along the deck's fixed Y axis,
+	 * so seats 2/3 saw the cards end-on, one behind the other. Now it is turned to face each viewer, in
+	 * the left/right order seat 0 sees.
+	 */
+	FVector DeckSlotWorld(const AActor* Deck, int32 Index, int32 Count, const FVector& ViewLocation)
+	{
+		const FVector Local = DeckSlotLocal(Index, Count);
+		FVector ToDeck = Deck->GetActorLocation() - ViewLocation;
+		ToDeck.Z = 0.0f;
+		if (!ToDeck.Normalize()) return Deck->GetActorTransform().TransformPosition(Local);
+		const FVector ViewRight = FVector::CrossProduct(FVector::UpVector, ToDeck);
+		const FVector Scale = Deck->GetActorScale3D();
+		return Deck->GetActorLocation()
+			+ ViewRight * (Local.Y * Scale.Y * DeckSeatZeroSign(Deck))
+			+ Deck->GetActorUpVector() * (Local.Z * Scale.Z);
+	}
+
+	/**
 	 * BP_CardDeck's own two reveal cards (and their glows). Looked up by name once per deck instead of
 	 * scanning and string-comparing every component each frame.
 	 */
@@ -406,15 +451,14 @@ void UOreDealAuctionComponent::GetDeckVisualOrder(TArray<int32>& OutOrder) const
 	FRotator CameraRotation;
 	PC->GetPlayerViewPoint(CameraLocation, CameraRotation);
 	const FVector Right = FRotationMatrix(FRotator(0.0f, CameraRotation.Yaw, 0.0f)).GetUnitAxis(EAxis::Y);
-	const FTransform DeckTransform = Deck->GetActorTransform();
 	const int32 Count = DeckCards.Num();
 	OutOrder.Sort([&](int32 A, int32 B)
 	{
 		const int32 RowA = Count >= 3 ? A / DeckPerRow : 0;
 		const int32 RowB = Count >= 3 ? B / DeckPerRow : 0;
 		if (RowA != RowB) return RowA < RowB;
-		const double SideA = FVector::DotProduct(DeckTransform.TransformPosition(DeckSlotLocal(A, Count)), Right);
-		const double SideB = FVector::DotProduct(DeckTransform.TransformPosition(DeckSlotLocal(B, Count)), Right);
+		const double SideA = FVector::DotProduct(DeckSlotWorld(Deck, A, Count, CameraLocation), Right);
+		const double SideB = FVector::DotProduct(DeckSlotWorld(Deck, B, Count, CameraLocation), Right);
 		return SideA < SideB;
 	});
 }
@@ -1005,7 +1049,7 @@ void UOreDealAuctionComponent::RefreshDisplay()
 			const bool bRequestGlow = FocusedSeat && FocusedSeat->RequestedRevealIndices.Contains(I);
 			const bool bGlow = bCursor || (bLotShown && bRequestGlow) ||
 				(bLocalWorldPick && Selection.Contains(I));
-			Add(Deck->GetActorTransform().TransformPosition(DeckSlotLocal(I, DeckCards.Num())), 1.0f, DeckCards[I], bGlow, bCursor);
+			Add(DeckSlotWorld(Deck, I, DeckCards.Num(), CameraLocation), 1.0f, DeckCards[I], bGlow, bCursor);
 		}
 	}
 

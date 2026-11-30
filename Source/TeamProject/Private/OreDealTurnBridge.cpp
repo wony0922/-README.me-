@@ -4,8 +4,10 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/PlayerState.h"
+#include "GameFramework/GameStateBase.h"
 #include "Engine/World.h"
 #include "OreDealAuctionBroker.h"
+#include "OreDealCardInfo.h"
 #include "OreDealAuctionComponent.h"
 #include "OreDealTablePlayerController.h"
 #include "UObject/UnrealType.h"
@@ -188,6 +190,14 @@ FText UOreDealTurnBridge::GetTurnStageLabel(AActor* CardDeck)
 		return FText::FromString(FString::Printf(TEXT("▶ %s · %s\n%s"), *TurnLabel, *PhaseName, *Guide));
 	if (!bLocalTurn)
 		return FText::FromString(FString::Printf(TEXT("▶ %s · %s\n【 관전 】\n마우스  :  시야 회전\n휠 클릭  :  이모트"), *TurnLabel, *PhaseName));
+	if (Phase == 0)
+		if (const AOreDealTablePlayerController* TablePC = Cast<AOreDealTablePlayerController>(LocalPC))
+		{
+			TArray<int32> Hand;
+			TablePC->GetLocalHandCards(Hand);
+			if (Hand.IsEmpty())
+				return FText::FromString(FString::Printf(TEXT("▶ %s · 1/4 매립\n【 손패 없음 】\nE  :  다음 단계로"), *TurnLabel));
+		}
 	switch (Phase)
 	{
 	case 0: return FText::FromString(FString::Printf(TEXT("▶ %s · 1/4 매립\n【 마차 슬롯 선택 모드 】\nA / D  :  슬롯 이동\nSpace  :  손패 심기\nE  :  확정"), *TurnLabel));
@@ -244,6 +254,17 @@ namespace
 		return true;
 	}
 
+	/** Most cards one wagon slot may hold for this resource: DA_CardInfo "최대 스택", 10 if unset. */
+	int32 TurnBridgeMaxStack(const AActor* Board, int32 Resource)
+	{
+		constexpr int32 DefaultMaxStack = 10;
+		if (const AOreDealAuctionBroker* Broker = AOreDealAuctionBroker::Find(Board))
+			if (const UOreDealCardInfoAsset* Asset = Broker->GetCardInfoAsset())
+				if (Asset->CardInfos.IsValidIndex(Resource) && Asset->CardInfos[Resource].MaxStack >= 1)
+					return Asset->CardInfos[Resource].MaxStack;
+		return DefaultMaxStack;
+	}
+
 	bool CanSellSingleCardSlotInTurnBridge(const TArray<int32>& Counts, int32 WagonIndex)
 	{
 		if (!Counts.IsValidIndex(WagonIndex) || Counts[WagonIndex] != 1) return false;
@@ -285,6 +306,36 @@ namespace
 	}
 }
 
+APlayerState* UOreDealTurnBridge::GetNextTurnPlayer(AActor* CardDeck, APlayerState* CurrentPlayer)
+{
+	UWorld* World = IsValid(CardDeck) ? CardDeck->GetWorld() : nullptr;
+	AGameStateBase* GameState = World ? World->GetGameState() : nullptr;
+	if (!GameState || GameState->PlayerArray.IsEmpty()) return nullptr;
+	const TArray<TObjectPtr<APlayerState>>& Players = GameState->PlayerArray;
+
+	// Join order fallback (the previous behaviour) if anyone is not seated yet.
+	const int32 JoinIndex = Players.IndexOfByKey(CurrentPlayer);
+	APlayerState* JoinOrderNext = Players[(JoinIndex + 1) % Players.Num()];
+
+	// The deck sits at the table centre. Sort players by their angle around it so the turn passes to
+	// the neighbouring seat instead of jumping across the table.
+	const FVector Centre = CardDeck->GetActorLocation();
+	TArray<TPair<float, APlayerState*>> Seated;
+	for (APlayerState* Player : Players)
+	{
+		const APawn* Pawn = Player ? Player->GetPawn() : nullptr;
+		if (!Pawn) return JoinOrderNext;
+		const FVector Offset = Pawn->GetActorLocation() - Centre;
+		float Angle = FMath::RadiansToDegrees(FMath::Atan2(Offset.Y, Offset.X));
+		if (Angle < 0.0f) Angle += 360.0f;
+		Seated.Emplace(Angle, Player);
+	}
+	Seated.Sort([](const TPair<float, APlayerState*>& A, const TPair<float, APlayerState*>& B) { return A.Key < B.Key; });
+	for (int32 Index = 0; Index < Seated.Num(); ++Index)
+		if (Seated[Index].Value == CurrentPlayer) return Seated[(Index + 1) % Seated.Num()].Value;
+	return Seated[0].Value;
+}
+
 bool UOreDealTurnBridge::ExecutePlantCard(AActor* Board, APlayerState* Player, int32 Resource, int32 DesiredWagonIndex, int32& OutPlacedWagonIndex)
 {
 	OutPlacedWagonIndex = INDEX_NONE;
@@ -296,10 +347,26 @@ bool UOreDealTurnBridge::ExecutePlantCard(AActor* Board, APlayerState* Player, i
 	if (NumSlots <= 0) return false;
 
 	// 규칙 1: 패에 있는 카드와 슬롯 위에 있는 카드가 일치하면 알아서 똑같은 카드의 슬롯으로 자동 지정
+	// 단, 그 슬롯이 최대 스택(DA_CardInfo, 기본 10장)에 도달했으면 더 쌓지 않는다.
+	const int32 MaxStack = TurnBridgeMaxStack(Board, Resource);
 	for (int32 I = 0; I < NumSlots; ++I)
 	{
 		if (Counts[I] > 0 && Types[I] == Resource)
 		{
+			if (Counts[I] >= MaxStack)
+			{
+				// 가득 찬 슬롯을 직접 골랐으면 막고 안내한다. 다른 슬롯을 골랐으면 아래 규칙 2로 그 슬롯에 놓는다.
+				if (FMath::Clamp(DesiredWagonIndex, 0, NumSlots - 1) == I)
+				{
+					if (AOreDealTablePlayerController* PC = Cast<AOreDealTablePlayerController>(Player->GetPlayerController()))
+					{
+						PC->ClientReceiveChat(TEXT("보호"), FString::Printf(TEXT("마차 한 칸에는 최대 %d장까지 실을 수 있습니다. 상점에서 판매하거나 다른 칸을 고르세요."), MaxStack));
+						PC->ClientPlayProtectedCardFeedback(I);
+					}
+					return false;
+				}
+				break;
+			}
 			Counts[I] += 1;
 			WriteWagonArrays(Board, Types, Counts);
 			OutPlacedWagonIndex = I;

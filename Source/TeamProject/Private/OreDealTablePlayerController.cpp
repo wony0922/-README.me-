@@ -293,6 +293,7 @@ void AOreDealTablePlayerController::PlayerTick(float DeltaTime)
 		UpdateWagonStackLabels();
 	}
 	UpdateProtectedCardFeedback(DeltaTime);
+	UpdateCenterModeWagonGlow();
 
 	if (bInGameOverCeremony)
 	{
@@ -866,6 +867,13 @@ bool AOreDealTablePlayerController::InputKey(const FInputKeyEventArgs& Params)
 			SetWagonFocus(FMath::Clamp(GetWagonFocus() + (Params.Key == EKeys::D ? 1 : -1), 0, GetWagonSlotCount() - 1));
 		return true;
 	}
+	// P: end the game immediately; ranking uses each player's gold as it is now.
+	if (IsLocalController() && Params.Event == IE_Pressed && Params.Key == EKeys::P && IsStoreGameStarted() &&
+		(!InteractionWidget || !InteractionWidget->IsChatExpanded()))
+	{
+		ServerForceEndGame();
+		return true;
+	}
 	if (IsLocalController() && IsStoreGameStarted() && Params.Event == IE_Pressed && Params.Key == EKeys::SpaceBar &&
 		(!InteractionWidget || (!InteractionWidget->IsChatExpanded() && !InteractionWidget->IsSalesOpen() && !InteractionWidget->IsHandRackOpen() && !InteractionWidget->IsMarketOpen())) &&
 		(!StoreComponent || !StoreComponent->IsStoreOpen()))
@@ -1003,6 +1011,11 @@ bool AOreDealTablePlayerController::InputKey(const FInputKeyEventArgs& Params)
 		}
 	}
 
+	// BP_PC_Table still maps Space to PressSpace -> ServerPlace -> DoPlace -> BP_CardBoard.AddCard, the legacy
+	// placement without same-ore auto stacking, 1-card protection or the stack limit. Once the game has
+	// started, every Space action is handled above, so a Space that falls through here (e.g. with the hand
+	// rack open) must not reach that path: it could sell a full wagon and lay a single new card.
+	if (IsLocalController() && Params.Key == EKeys::SpaceBar && IsStoreGameStarted()) return true;
 	return Super::InputKey(Params);
 }
 
@@ -1405,6 +1418,14 @@ void AOreDealTablePlayerController::ServerMarketConsent_Implementation(bool bAcc
 	if (MarketBroker) MarketBroker->CastConsent(PlayerState, bAccept);
 }
 
+void AOreDealTablePlayerController::ServerForceEndGame_Implementation()
+{
+	if (!IsStoreGameStarted()) return;
+	// Same path as the third deck depletion: BP_GM_Table.EndGame, winner by gold, ending ceremony, results.
+	if (AOreDealAuctionBroker* Broker = AOreDealAuctionBroker::Find(this))
+		Broker->TriggerGameEnd(TEXT("P 키로 게임을 종료했습니다. 현재 골드 순서로 순위를 정합니다."));
+}
+
 void AOreDealTablePlayerController::ServerSellWagon_Implementation(int32 WagonIndex)
 {
 	APlayerState* PS = PlayerState;
@@ -1578,6 +1599,15 @@ void AOreDealTablePlayerController::ServerCompleteTurnStage_Implementation()
 		if (const AOreDealAuctionBroker* Auction = AOreDealAuctionBroker::Find(this))
 			if (Auction->GetStage() != EOreDealAuctionStage::Idle) return;
 
+	// 1/4 needs one hand card planted before E is accepted. With an empty hand nothing can be planted,
+	// so count it as done and let E move on to 2/4 instead of locking the turn.
+	if (Phase == 0)
+	{
+		TArray<int32> Hand;
+		GetLocalHandCards(Hand);
+		if (Hand.IsEmpty()) UOreDealTurnBridge::RecordMandatoryHandPlacement(Deck, PlayerState);
+	}
+
 	if (Phase == 3)
 	{
 		if (!bSupplyDrawRequested) return;
@@ -1651,6 +1681,18 @@ void AOreDealTablePlayerController::ClientPlayProtectedCardFeedback_Implementati
 {
 	AActor* Board = GetPlayerBoard();
 	if (!Board) return;
+	// Repeated presses while the previous shake is still running must not capture the shaken
+	// position or the red glow material as the new "original" state. If the same slot is still
+	// shaking, just restart the timer; otherwise restore the previous slot first.
+	if (ProtectedFeedbackElapsed > 0.0f)
+	{
+		if (ProtectedFeedbackWagonIndex == WagonIndex && ProtectedCardComponent.IsValid())
+		{
+			ProtectedFeedbackElapsed = 0.5f;
+			return;
+		}
+		RestoreProtectedCardFeedback();
+	}
 	const FName CardName(*FString::Printf(TEXT("WagonCard%d"), WagonIndex));
 	const FName GlowName(*FString::Printf(TEXT("WagonGlow%d"), WagonIndex));
 	ProtectedCardComponent = nullptr;
@@ -1662,26 +1704,10 @@ void AOreDealTablePlayerController::ClientPlayProtectedCardFeedback_Implementati
 		if (Component->GetFName() == GlowName) ProtectedGlowComponent = Cast<UPrimitiveComponent>(Component);
 	}
 	if (UPrimitiveComponent* Card = ProtectedCardComponent.Get()) ProtectedCardStartLocation = Card->GetComponentLocation();
+	// The glow material (M_CardGlow) only exposes PulseOpacity, so the old red-tint swap could not
+	// change its colour. It replaced the glow with a fresh dynamic copy that lacked the pulse value,
+	// which rendered as an untextured checker plane behind the card. Feedback is the shake only.
 	ProtectedGlowOriginalMaterials.Reset();
-	if (UPrimitiveComponent* Glow = ProtectedGlowComponent.Get())
-	{
-		for (int32 Index = 0; Index < Glow->GetNumMaterials(); ++Index)
-		{
-			UMaterialInterface* Original = Glow->GetMaterial(Index);
-			ProtectedGlowOriginalMaterials.Add(Original);
-			if (UMaterialInstanceDynamic* Dynamic = UMaterialInstanceDynamic::Create(Original, this))
-			{
-				const FLinearColor Red(1.0f, 0.025f, 0.01f, 1.0f);
-				Dynamic->SetVectorParameterValue(TEXT("Color"), Red);
-				Dynamic->SetVectorParameterValue(TEXT("Tint"), Red);
-				Dynamic->SetVectorParameterValue(TEXT("GlowColor"), Red);
-				Dynamic->SetVectorParameterValue(TEXT("GlowTint"), Red);
-				Dynamic->SetVectorParameterValue(TEXT("BaseColor"), Red);
-				Dynamic->SetVectorParameterValue(TEXT("EmissiveColor"), Red);
-				Glow->SetMaterial(Index, Dynamic);
-			}
-		}
-	}
 	ProtectedFeedbackWagonIndex = WagonIndex;
 	ProtectedFeedbackElapsed = 0.5f;
 }
@@ -2115,15 +2141,44 @@ void AOreDealTablePlayerController::UpdateProtectedCardFeedback(float DeltaTime)
 		const float Shake = FMath::Sin(Time * 70.0f) * 8.0f * Envelope;
 		Card->SetWorldLocation(ProtectedCardStartLocation + Card->GetRightVector() * Shake);
 	}
-	if (ProtectedFeedbackElapsed <= 0.0f)
+	if (ProtectedFeedbackElapsed <= 0.0f) RestoreProtectedCardFeedback();
+}
+
+void AOreDealTablePlayerController::UpdateCenterModeWagonGlow()
+{
+	if (!IsLocalController()) return;
+	// In the trade stage's centre-card mode (A/D moves over the centre cards) the wagon slots are
+	// not the target, so the turn player's own wagon glow is hidden. BP RefreshGlow keeps lighting
+	// it from FocusIndex, so this runs every tick; leaving the mode restores it through RefreshGlow.
+	const bool bSuppress = AuctionComponent && AuctionComponent->IsCenterCardPickMode();
+	if (bSuppress)
 	{
-		if (UPrimitiveComponent* Card = ProtectedCardComponent.Get()) Card->SetWorldLocation(ProtectedCardStartLocation);
-		if (UPrimitiveComponent* Glow = ProtectedGlowComponent.Get())
-			for (int32 Index = 0; Index < ProtectedGlowOriginalMaterials.Num(); ++Index)
-				Glow->SetMaterial(Index, ProtectedGlowOriginalMaterials[Index]);
-		ProtectedFeedbackWagonIndex = INDEX_NONE;
-		ProtectedGlowOriginalMaterials.Reset();
+		if (AActor* Board = GetPlayerBoard())
+		{
+			for (UActorComponent* Component : Board->GetComponents())
+			{
+				UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(Component);
+				if (Primitive && Primitive->GetName().StartsWith(TEXT("WagonGlow")) && Primitive->IsVisible())
+					Primitive->SetVisibility(false);
+			}
+		}
 	}
+	else if (bWagonGlowSuppressed)
+	{
+		RefreshBlueprintGlow();
+	}
+	bWagonGlowSuppressed = bSuppress;
+}
+
+void AOreDealTablePlayerController::RestoreProtectedCardFeedback()
+{
+	if (UPrimitiveComponent* Card = ProtectedCardComponent.Get()) Card->SetWorldLocation(ProtectedCardStartLocation);
+	if (UPrimitiveComponent* Glow = ProtectedGlowComponent.Get())
+		for (int32 Index = 0; Index < ProtectedGlowOriginalMaterials.Num(); ++Index)
+			Glow->SetMaterial(Index, ProtectedGlowOriginalMaterials[Index]);
+	ProtectedFeedbackElapsed = 0.0f;
+	ProtectedFeedbackWagonIndex = INDEX_NONE;
+	ProtectedGlowOriginalMaterials.Reset();
 }
 
 void AOreDealTablePlayerController::BroadcastWagonEffect(UWorld* World, AActor* Board, int32 WagonIndex, EOreDealSlotEffect EffectType)

@@ -249,6 +249,9 @@ private:
 	void EnsureSeatMerchantBells();
 	void UpdateWagonStackLabels();
 	void UpdateProtectedCardFeedback(float DeltaTime);
+	void RestoreProtectedCardFeedback();
+	void UpdateCenterModeWagonGlow();
+	bool bWagonGlowSuppressed = false;
 
 	AActor* GetPlayerBoard() const;
 	int32 GetWagonSlotCount() const;
@@ -264,6 +267,8 @@ private:
 	void ApplyInteractionInputMode(bool bUIActive, bool bFocusChatInput);
 
 	UFUNCTION(Server, Reliable) void ServerSellWagon(int32 WagonIndex);
+	/** P key: end the game now and rank players by their current gold. */
+	UFUNCTION(Server, Reliable) void ServerForceEndGame();
 	UFUNCTION(Server, Reliable) void ServerMarketSelectTarget(APlayerState* Target);
 	UFUNCTION(Server, Reliable) void ServerMarketSetOffer(const TArray<int32>& HandIndices);
 	UFUNCTION(Server, Reliable) void ServerMarketBeginDeal(APlayerState* Target, const TArray<int32>& MarketIndices);

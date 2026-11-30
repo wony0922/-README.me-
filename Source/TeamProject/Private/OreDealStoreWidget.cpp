@@ -32,20 +32,20 @@ namespace
 	}
 
 	// ---- Layout, in panel units. The panel is the STORE mock-up at half its pixel size (1141 x 841).
-	constexpr float PanelW = 1141.0f;
-	constexpr float PanelH = 841.0f;
+	constexpr float StorePanelW = 1141.0f;
+	constexpr float StorePanelH = 841.0f;
 
 	// Left column: three tab icons (sell / buy / unused).
-	constexpr float TabX = 65.5f;
-	constexpr float TabW = 144.0f;
-	constexpr float TabH = 131.0f;
-	const float TabY[3] = { 182.0f, 324.5f, 467.0f };
+	constexpr float StoreTabX = 65.5f;
+	constexpr float StoreTabW = 144.0f;
+	constexpr float StoreTabH = 131.0f;
+	const float StoreTabY[3] = { 182.0f, 324.5f, 467.0f };
 
 	// Right side: 4 x 2 slot grid, each with a name on the left and a cost tag on its lower right corner.
-	const float SlotX[OreDealStore::SlotColumns] = { 276.5f, 480.5f, 684.0f, 888.0f };
-	const float SlotY[OreDealStore::SlotRows] = { 165.5f, 423.0f };
-	constexpr float SlotW = 193.0f;
-	constexpr float SlotH = 198.0f;
+	const float StoreSlotX[OreDealStore::SlotColumns] = { 276.5f, 480.5f, 684.0f, 888.0f };
+	const float StoreSlotY[OreDealStore::SlotRows] = { 165.5f, 423.0f };
+	constexpr float StoreSlotW = 193.0f;
+	constexpr float StoreSlotH = 198.0f;
 	constexpr float TagOffsetX = 103.0f;
 	constexpr float TagOffsetY = 178.5f;
 	constexpr float TagW = 90.0f;
@@ -205,7 +205,7 @@ UCanvasPanel* UOreDealStoreWidget::AddPage(int32 ZOrder)
 	if (UCanvasPanelSlot* CanvasSlot = Panel->AddChildToCanvas(Page))
 	{
 		CanvasSlot->SetPosition(FVector2D::ZeroVector);
-		CanvasSlot->SetSize(FVector2D(PanelW, PanelH));
+		CanvasSlot->SetSize(FVector2D(StorePanelW, StorePanelH));
 		CanvasSlot->SetZOrder(ZOrder);
 	}
 	return Page;
@@ -282,19 +282,19 @@ void UOreDealStoreWidget::Build()
 	{
 		PanelSlot->SetAnchors(FAnchors(0.5f, 0.5f));
 		PanelSlot->SetAlignment(FVector2D(0.5f, 0.5f));
-		PanelSlot->SetSize(FVector2D(PanelW, PanelH));
+		PanelSlot->SetSize(FVector2D(StorePanelW, StorePanelH));
 		PanelSlot->SetPosition(FVector2D(0.0f, -14.0f));
 		PanelSlot->SetZOrder(1);
 	}
 	SetIsFocusable(true);
 
 	// Key hint just under the panel (inside it, so it scales and moves with the panel).
-	UTextBlock* Hint = AddText(Panel, 15, Cream(), PanelW * 0.5f, PanelH + 8.0f, FVector2D(0.5f, 0.0f), 2);
+	UTextBlock* Hint = AddText(Panel, 15, Cream(), StorePanelW * 0.5f, StorePanelH + 8.0f, FVector2D(0.5f, 0.0f), 2);
 	Hint->SetShadowOffset(FVector2D(1.5f, 1.5f));
 	Hint->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.9f));
 	SetLabel(Hint, TEXT("방향키 : 이동   ·   Space : 선택   ·   F : 닫기"));
 
-	AddImage(Panel, BackgroundTexture, 0.0f, 0.0f, PanelW, PanelH, 0);
+	AddImage(Panel, BackgroundTexture, 0.0f, 0.0f, StorePanelW, StorePanelH, 0);
 	// The top edge of the STORE sign sticks out above the frame, like in the mock-up.
 	AddImage(Panel, LoadTexture(TEXT("/Game/MaterialTraders/UI/Store/T_Store_SignTop.T_Store_SignTop")), SignTopX, SignTopY, SignTopW, SignTopH, 1);
 
@@ -302,8 +302,8 @@ void UOreDealStoreWidget::Build()
 	for (int32 Index = 0; Index < 3; ++Index)
 	{
 		if (Index == 1)
-			AddImage(Panel, LoadTexture(TEXT("/Game/MaterialTraders/UI/Store/T_Store_Tab_Empty.T_Store_Tab_Empty")), TabX, TabY[Index], TabW, TabH, 2);
-		TabImages.Add(AddImage(Panel, TabTextures[Index], TabX, TabY[Index], TabW, TabH, Index == 1 ? 3 : 2));
+			AddImage(Panel, LoadTexture(TEXT("/Game/MaterialTraders/UI/Store/T_Store_Tab_Empty.T_Store_Tab_Empty")), StoreTabX, StoreTabY[Index], StoreTabW, StoreTabH, 2);
+		TabImages.Add(AddImage(Panel, TabTextures[Index], StoreTabX, StoreTabY[Index], StoreTabW, StoreTabH, Index == 1 ? 3 : 2));
 		TabLabels.Add(nullptr);
 	}
 	TabMark = AddImage(Panel, FocusTexture, 0.0f, 0.0f, 0.0f, 0.0f, 3, FocusMargin);
@@ -314,16 +314,16 @@ void UOreDealStoreWidget::Build()
 	const TArray<FOreDealStoreItem>& Items = StoreItems;
 	for (int32 Index = 0; Index < OreDealStore::SlotCount; ++Index)
 	{
-		const float X = SlotX[Index % OreDealStore::SlotColumns];
-		const float Y = SlotY[Index / OreDealStore::SlotColumns];
-		AddImage(BuyPage, SlotTexture, X, Y, SlotW, SlotH, 0);
+		const float X = StoreSlotX[Index % OreDealStore::SlotColumns];
+		const float Y = StoreSlotY[Index / OreDealStore::SlotColumns];
+		AddImage(BuyPage, SlotTexture, X, Y, StoreSlotW, StoreSlotH, 0);
 		if (!Items.IsValidIndex(Index))
 		{
 			BuyCostTexts.Add(nullptr);
 			continue;
 		}
 		const FOreDealStoreItem& Item = Items[Index];
-		AddImage(BuyPage, PaperTexture, X + (SlotW - 118.0f) * 0.5f, Y + (SlotH - 118.0f) * 0.5f, 118.0f, 118.0f, 1, PaperMargin);
+		AddImage(BuyPage, PaperTexture, X + (StoreSlotW - 118.0f) * 0.5f, Y + (StoreSlotH - 118.0f) * 0.5f, 118.0f, 118.0f, 1, PaperMargin);
 		UTexture2D* Icon = Item.Icon.LoadSynchronous();
 		// Use the imported shop illustrations for these known catalog entries even if an
 		// older BP_PC_Table row still points at a placeholder image.
@@ -336,7 +336,7 @@ void UOreDealStoreWidget::Build()
 		else if (Item.Id == TEXT("wood")) Icon = WoodIconTexture;
 		else if (Item.Id == TEXT("WagonSlotUpgrade")) Icon = WagonUpgradeIcon;
 		if (!Icon) Icon = CardBackTexture;
-		AddImage(BuyPage, Icon, X + (SlotW - 96.0f) * 0.5f, Y + (SlotH - 96.0f) * 0.5f, 96.0f, 96.0f, 2);
+		AddImage(BuyPage, Icon, X + (StoreSlotW - 96.0f) * 0.5f, Y + (StoreSlotH - 96.0f) * 0.5f, 96.0f, 96.0f, 2);
 		SetLabel(AddText(BuyPage, 18, Ink(), X + TagOffsetX - 6.0f, Y + 221.0f, FVector2D(1.0f, 0.5f), 3), Item.Name);
 		AddImage(BuyPage, TagTexture, X + TagOffsetX, Y + TagOffsetY, TagW, TagH, 4);
 		UTextBlock* Cost = AddText(BuyPage, 20, Ink(), X + TagOffsetX + 47.0f, Y + TagOffsetY + 47.0f, FVector2D(0.5f, 0.5f), 5);
@@ -396,7 +396,7 @@ void UOreDealStoreWidget::Build()
 
 	// ---- Confirm box for a purchase.
 	ConfirmLayer = AddPage(40);
-	AddImage(ConfirmLayer, nullptr, 0.0f, 0.0f, PanelW, PanelH, 0)->SetColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.4f));
+	AddImage(ConfirmLayer, nullptr, 0.0f, 0.0f, StorePanelW, StorePanelH, 0)->SetColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.4f));
 	AddImage(ConfirmLayer, PaperTexture, ContentCenterX - ConfirmW * 0.5f, ContentCenterY - ConfirmH * 0.5f, ConfirmW, ConfirmH, 1, PaperMargin);
 	ConfirmTitle = AddText(ConfirmLayer, 24, Ink(), ContentCenterX, ContentCenterY - 84.0f, FVector2D(0.5f, 0.5f), 2);
 	ConfirmBody = AddText(ConfirmLayer, 16, Ink(), ContentCenterX, ContentCenterY - 16.0f, FVector2D(0.5f, 0.5f), 2); // room for 3 lines under the title
@@ -530,7 +530,7 @@ void UOreDealStoreWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaT
 	{
 		LastViewWidth = ViewSize.X;
 		LastViewHeight = ViewSize.Y;
-		const float Fit = FMath::Clamp(FMath::Min(LastViewWidth / (PanelW + FitMarginX), LastViewHeight / (PanelH + FitMarginY)), 0.2f, 1.0f);
+		const float Fit = FMath::Clamp(FMath::Min(LastViewWidth / (StorePanelW + FitMarginX), LastViewHeight / (StorePanelH + FitMarginY)), 0.2f, 1.0f);
 		Panel->SetRenderScale(FVector2D(Fit, Fit));
 	}
 	if (GoldPulse > 0.0f && GoldText)
@@ -594,7 +594,7 @@ void UOreDealStoreWidget::CollectHits(TArray<FHit>& OutHits) const
 		Add(ContentCenterX + 10.0f, ConfirmButtonY, ConfirmButtonW, ConfirmButtonH, EHit::Confirm, 1);
 		return;
 	}
-	for (int32 Index = 0; Index < 3; ++Index) Add(TabX, TabY[Index], TabW, TabH, EHit::Tab, Index);
+	for (int32 Index = 0; Index < 3; ++Index) Add(StoreTabX, StoreTabY[Index], StoreTabW, StoreTabH, EHit::Tab, Index);
 	if (Tab == 0)
 	{
 		const int32 Count = GetWagonCount();
@@ -609,7 +609,7 @@ void UOreDealStoreWidget::CollectHits(TArray<FHit>& OutHits) const
 	else if (Tab == 1)
 	{
 		for (int32 Index = 0; Index < FMath::Min(OreDealStore::SlotCount, StoreItems.Num()); ++Index)
-			Add(SlotX[Index % OreDealStore::SlotColumns], SlotY[Index / OreDealStore::SlotColumns], SlotW, SlotH, EHit::Content, Index);
+			Add(StoreSlotX[Index % OreDealStore::SlotColumns], StoreSlotY[Index / OreDealStore::SlotColumns], StoreSlotW, StoreSlotH, EHit::Content, Index);
 	}
 }
 
@@ -872,7 +872,7 @@ void UOreDealStoreWidget::RefreshView()
 
 	for (int32 Index = 0; Index < TabImages.Num(); ++Index)
 		if (TabImages[Index]) TabImages[Index]->SetColorAndOpacity(Index == Tab ? FLinearColor::White : FLinearColor(0.62f, 0.62f, 0.62f, 1.0f));
-	SetRect(TabMark, TabX - FocusPad, TabY[Tab] - FocusPad, TabW + FocusPad * 2.0f, TabH + FocusPad * 2.0f);
+	SetRect(TabMark, StoreTabX - FocusPad, StoreTabY[Tab] - FocusPad, StoreTabW + FocusPad * 2.0f, StoreTabH + FocusPad * 2.0f);
 	SetShown(SellPage, Tab == 0);
 	SetShown(BuyPage, Tab == 1);
 	SetShown(InventoryPage, Tab == 2);

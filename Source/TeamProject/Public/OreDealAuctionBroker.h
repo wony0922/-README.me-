@@ -99,7 +99,8 @@ public:
 	void AddToDiscardPile(int32 Resource, int32 Count = 1);
 	void AddCardsToDiscardPile(const TArray<int32>& Cards);
 	bool ShuffleAllCardsAcrossPlayers();
-	void TriggerGameEnd();
+	/** Ends the game (BP_GM_Table.EndGame, gold ranking, ending ceremony). Reason is the chat notice; empty = deck depletion. */
+	void TriggerGameEnd(const FString& Reason = FString());
 
 	int32 GetRemainingDeckCount() const { return RemainingDeckCount; }
 	/** Cards left in the draw deck / in the discard pile, per resource (0..7). Public: shown by the AI glasses. */

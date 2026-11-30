@@ -941,7 +941,7 @@ bool AOreDealAuctionBroker::ShuffleAllCardsAcrossPlayers()
 	return true;
 }
 
-void AOreDealAuctionBroker::TriggerGameEnd()
+void AOreDealAuctionBroker::TriggerGameEnd(const FString& Reason)
 {
 	if (bGameEnded) return;
 	bGameEnded = true;
@@ -951,7 +951,7 @@ void AOreDealAuctionBroker::TriggerGameEnd()
 
 	UE_LOG(LogTemp, Warning, TEXT("AOreDealAuctionBroker: Total depletions reached %d! Triggering Game End."), DeckDepletionCount);
 
-	const FString EndMsg = TEXT("덱이 총 3회 소진되어 게임이 종료되었습니다! 최종 결과를 계산합니다.");
+	const FString EndMsg = !Reason.IsEmpty() ? Reason : FString(TEXT("덱이 총 3회 소진되어 게임이 종료되었습니다! 최종 결과를 계산합니다."));
 	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
 	{
 		if (AOreDealTablePlayerController* PC = Cast<AOreDealTablePlayerController>(It->Get()))

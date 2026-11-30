@@ -49,6 +49,8 @@ public:
 	bool GetCameraOverride(FRotator& OutRotation) const;
 	bool IsPickerOpen() const { return LocalMode == EOreDealAuctionLocalMode::RequestLotPick || LocalMode == EOreDealAuctionLocalMode::RequestOfferPick; }
 	bool IsRequestHandPickerOpen() const { return LocalMode == EOreDealAuctionLocalMode::RequestOfferPick; }
+	/** Turn player is choosing centre cards (not wagon slots); wagon glow should be hidden. */
+	bool IsCenterCardPickMode() const { return LocalMode == EOreDealAuctionLocalMode::PickReveal; }
 	bool IsAuctionRunning() const;
 	/**
 	 * Upper-right control guide for the trade stage: a mode title ("중앙 카드 선택" / "마차 슬롯 선택" /
